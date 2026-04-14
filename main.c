@@ -2,11 +2,18 @@
 #include <stdio.h>
 #include <time.h>
 #include <math.h>
+#include <pthread.h>
 
-unsigned int state[256];
-unsigned int key[] = {0, 0, 0};
-unsigned int rng[] = {144,226,185,161,192,43,68,20,36,108};
-int drop = 256;
+#define KEYLEN 3
+#define RNGLEN 10
+#define THREAD_COUNT 20
+
+unsigned int const rng[] = {144,226,185,161,192,43,68,20,36,108};
+const int drop = 256;
+
+unsigned work_index = 0;
+pthread_mutex_t work_index_lock = PTHREAD_MUTEX_INITIALIZER;
+
 
 void swap(unsigned int *arr, unsigned char i, unsigned char j) {
     unsigned int tmp = arr[i];
@@ -14,18 +21,17 @@ void swap(unsigned int *arr, unsigned char i, unsigned char j) {
     arr[j] = tmp;
 }
 
-int main() {
-    unsigned int keylen = sizeof(key) / sizeof(key[0]);
-    unsigned int rnglen = sizeof(rng) / sizeof(rng[0]);
-    printf("Keylength: %d\n", keylen);
-    printf("Rnglength: %d\n", rnglen);
-
-    struct timespec start, end;
-    clock_gettime(1, &start);
-
-    for (key[0] = 0; key[0] < 256; key[0]++) {
-        printf("\r%3d / 256   ", key[0]+1);
+void *worker() {
+    while (1) {
+        if (work_index == 256) return NULL;
+        pthread_mutex_lock(&work_index_lock);
+        unsigned int key[] = {work_index, 0, 0};
+        work_index++;
+        printf("\r%3d / 256   ", work_index);
         fflush(stdout);
+        pthread_mutex_unlock(&work_index_lock);
+
+        unsigned int state[256];
         for (key[1] = 0; key[1] < 256; key[1]++) {
             for (key[2] = 0; key[2] < 256; key[2]++) {
 
@@ -38,7 +44,7 @@ int main() {
 
                 // key schedule
                 for (i = 0; i < 256; i++) {
-                    j += state[i] + key[i % keylen];
+                    j += state[i] + key[i % KEYLEN];
                     swap(state, i, j);
                 }
 
@@ -53,7 +59,7 @@ int main() {
                 }
 
                 // prng
-                for (k = 0; k < rnglen; k++) {
+                for (k = 0; k < RNGLEN; k++) {
                     i++;
                     j += state[(unsigned char)i];
                     swap(state, i, j);
@@ -62,18 +68,36 @@ int main() {
                 }
 
                 // check
-                if (k == rnglen) {
+                if (k == RNGLEN) {
                     printf("Found key: %c%c%c", key[0], key[1], key[2]);
                 }
             }
         }
     }
+}
+
+int main() {
+    printf("Keylength: %d\n", KEYLEN);
+    printf("Rnglength: %d\n", RNGLEN);
+
+    struct timespec start, end;
+    clock_gettime(1, &start);
+
+    pthread_t threads[THREAD_COUNT];
+    for (int i = 0; i < THREAD_COUNT; i++) {
+        pthread_create(&threads[i], NULL, worker, NULL);
+    }
+
+    for (int i = 0; i < THREAD_COUNT; i++) {
+        pthread_join(threads[i], NULL);
+    }
+
     clock_gettime(1, &end);
 
     printf("\nDone.\n");
     double elapsed = (end.tv_sec - start.tv_sec) + (end.tv_nsec - start.tv_nsec) / 1e9;
     printf("Elapsed time: %f seconds\n", elapsed);
-    double search_space = pow(2, keylen*8.0);
+    double search_space = pow(2, KEYLEN*8.0);
     double search_space_per_second = search_space / elapsed;
     double searched_bits = log2(search_space_per_second);
     printf("%.2f bits / second\n", searched_bits);
