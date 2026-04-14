@@ -5,7 +5,7 @@
 
 int state[256];
 int key[] = {0, 0, 0};
-int rng[] = {0xEB, 0x9F, 0x77, 0x81, 0xB7, 0x34, 0xCA, 0x72, 0xA7, 0x19};
+int rng[] = {144,226,185,161,192,43,68,20,36,108};
 int drop = 256;
 
 void swap(int *arr, int i, int j) {
