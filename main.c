@@ -3,20 +3,20 @@
 #include <time.h>
 #include <math.h>
 
-int state[256];
-int key[] = {0, 0, 0};
-int rng[] = {144,226,185,161,192,43,68,20,36,108};
+unsigned int state[256];
+unsigned int key[] = {0, 0, 0};
+unsigned int rng[] = {144,226,185,161,192,43,68,20,36,108};
 int drop = 256;
 
-void swap(int *arr, unsigned char i, unsigned char j) {
-    int tmp = arr[i];
+void swap(unsigned int *arr, unsigned char i, unsigned char j) {
+    unsigned int tmp = arr[i];
     arr[i] = arr[j];
     arr[j] = tmp;
 }
 
 int main() {
-    int keylen = sizeof(key) / sizeof(key[0]);
-    int rnglen = sizeof(rng) / sizeof(rng[0]);
+    unsigned int keylen = sizeof(key) / sizeof(key[0]);
+    unsigned int rnglen = sizeof(rng) / sizeof(rng[0]);
     printf("Keylength: %d\n", keylen);
     printf("Rnglength: %d\n", rnglen);
 
@@ -57,7 +57,7 @@ int main() {
                     i++;
                     j += state[(unsigned char)i];
                     swap(state, i, j);
-                    int output = state[(unsigned char)((state[(unsigned char)i] + state[(unsigned char)j]))];
+                    unsigned int output = state[(unsigned char)((state[(unsigned char)i] + state[(unsigned char)j]))];
                     if (output != rng[k]) break;
                 }
 
