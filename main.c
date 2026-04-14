@@ -39,7 +39,7 @@ int main() {
                 // key schedule
                 for (i = 0; i < 256; i++) {
                     j += state[i] + key[i % keylen];
-                    j = j % 256;
+                    j = j & 0xFF;
                     swap(state, i, j);
                 }
 
@@ -48,17 +48,17 @@ int main() {
                 j = 0;
                 k = 0;
                 for (int _ = 0; _ < drop; _++) {
-                    i = (i + 1) % 256;
-                    j = (j + state[i]) % 256;
+                    i = (i + 1) & 0xFF;
+                    j = (j + state[i]) & 0xFF;
                     swap(state, i, j);
                 }
 
                 // prng
                 for (k = 0; k < rnglen; k++) {
-                    i = (i + 1) % 256;
-                    j = (j + state[i]) % 256;
+                    i = (i + 1) & 0xFF;
+                    j = (j + state[i]) & 0xFF;
                     swap(state, i, j);
-                    int output = state[(state[i] + state[j]) % 256];
+                    int output = state[(state[i] + state[j]) & 0xFF];
                     if (output != rng[k]) break;
                 }
 
