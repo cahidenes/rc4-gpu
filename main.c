@@ -4,11 +4,11 @@
 #include <math.h>
 #include <pthread.h>
 
-#define KEYLEN 3
+#define KEYLEN 4
 #define RNGLEN 10
 #define THREAD_COUNT 20
 
-unsigned int const rng[] = {144,226,185,161,192,43,68,20,36,108};
+unsigned int const rng[] = {183,55,65,237,109,173,34,91,124,58};
 const int drop = 256;
 
 unsigned work_index = 0;
@@ -25,7 +25,7 @@ void *worker() {
     while (1) {
         if (work_index == 256) return NULL;
         pthread_mutex_lock(&work_index_lock);
-        unsigned int key[] = {work_index, 0, 0};
+        unsigned int key[] = {work_index, 0, 0, 0};
         work_index++;
         printf("\r%3d / 256   ", work_index);
         fflush(stdout);
@@ -34,6 +34,7 @@ void *worker() {
         unsigned int state[256];
         for (key[1] = 0; key[1] < 256; key[1]++) {
             for (key[2] = 0; key[2] < 256; key[2]++) {
+            for (key[3] = 0; key[3] < 256; key[3]++) {
 
                 unsigned int i = 0, j = 0, k = 0;
                 
@@ -72,6 +73,7 @@ void *worker() {
                     printf("Found key: %c%c%c", key[0], key[1], key[2]);
                 }
             }
+        }
         }
     }
 }
