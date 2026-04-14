@@ -29,7 +29,7 @@ int main() {
         for (key[1] = 0; key[1] < 256; key[1]++) {
             for (key[2] = 0; key[2] < 256; key[2]++) {
 
-                int i = 0, j = 0;
+                int i = 0, j = 0, k = 0;
                 
                 // state init
                 for (i = 0; i < 256; i++) {
@@ -43,15 +43,17 @@ int main() {
                     swap(state, i, j);
                 }
 
-                // prng
+                // drop
                 i = 0;
                 j = 0;
-                int k = 0;
+                k = 0;
                 for (int _ = 0; _ < drop; _++) {
                     i = (i + 1) % 256;
                     j = (j + state[i]) % 256;
                     swap(state, i, j);
                 }
+
+                // prng
                 for (k = 0; k < rnglen; k++) {
                     i = (i + 1) % 256;
                     j = (j + state[i]) % 256;
@@ -59,6 +61,8 @@ int main() {
                     int output = state[(state[i] + state[j]) % 256];
                     if (output != rng[k]) break;
                 }
+
+                // check
                 if (k == rnglen) {
                     printf("Found key: %c%c%c", key[0], key[1], key[2]);
                 }
@@ -73,6 +77,6 @@ int main() {
     double search_space = pow(2, keylen*8.0);
     double search_space_per_second = search_space / elapsed;
     double searched_bits = log2(search_space_per_second);
-    printf("%f bits / second\n", searched_bits);
+    printf("%.2f bits / second\n", searched_bits);
     
 }
