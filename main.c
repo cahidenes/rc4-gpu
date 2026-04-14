@@ -48,16 +48,16 @@ int main() {
                 k = 0;
                 for (int _ = 0; _ < drop; _++) {
                     i++;
-                    j += state[i&0xFF];
+                    j += state[(unsigned char)i];
                     swap(state, i, j);
                 }
 
                 // prng
                 for (k = 0; k < rnglen; k++) {
                     i++;
-                    j += state[i&0xFF];
+                    j += state[(unsigned char)i];
                     swap(state, i, j);
-                    int output = state[(state[i & 0xFF] + state[j & 0xFF]) & 0xFF];
+                    int output = state[(unsigned char)((state[(unsigned char)i] + state[(unsigned char)j]))];
                     if (output != rng[k]) break;
                 }
 
