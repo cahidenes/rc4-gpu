@@ -8,7 +8,7 @@ int key[] = {0, 0, 0};
 int rng[] = {144,226,185,161,192,43,68,20,36,108};
 int drop = 256;
 
-void swap(int *arr, int i, int j) {
+void swap(int *arr, unsigned char i, unsigned char j) {
     int tmp = arr[i];
     arr[i] = arr[j];
     arr[j] = tmp;
@@ -29,7 +29,7 @@ int main() {
         for (key[1] = 0; key[1] < 256; key[1]++) {
             for (key[2] = 0; key[2] < 256; key[2]++) {
 
-                int i = 0, j = 0, k = 0;
+                unsigned int i = 0, j = 0, k = 0;
                 
                 // state init
                 for (i = 0; i < 256; i++) {
@@ -39,7 +39,6 @@ int main() {
                 // key schedule
                 for (i = 0; i < 256; i++) {
                     j += state[i] + key[i % keylen];
-                    j = j & 0xFF;
                     swap(state, i, j);
                 }
 
@@ -48,17 +47,17 @@ int main() {
                 j = 0;
                 k = 0;
                 for (int _ = 0; _ < drop; _++) {
-                    i = (i + 1) & 0xFF;
-                    j = (j + state[i]) & 0xFF;
+                    i++;
+                    j += state[i&0xFF];
                     swap(state, i, j);
                 }
 
                 // prng
                 for (k = 0; k < rnglen; k++) {
-                    i = (i + 1) & 0xFF;
-                    j = (j + state[i]) & 0xFF;
+                    i++;
+                    j += state[i&0xFF];
                     swap(state, i, j);
-                    int output = state[(state[i] + state[j]) & 0xFF];
+                    int output = state[(state[i & 0xFF] + state[j & 0xFF]) & 0xFF];
                     if (output != rng[k]) break;
                 }
 
