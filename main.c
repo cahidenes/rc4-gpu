@@ -11,17 +11,27 @@ int drop = 256;
 
 #define CARRY_MASK 0x01010100
 
-void swap(unsigned int *arr, unsigned char i, unsigned char j) {
+void swap(unsigned int *arr, unsigned char i, unsigned int j) {
     unsigned int tmp = arr[i];
-    arr[i] = arr[j];
-    arr[j] = tmp;
+    unsigned char j0 = j >>  0;
+    unsigned char j1 = j >>  8;
+    unsigned char j2 = j >> 16;
+    unsigned char j3 = j >> 24;
+    arr[i] = arr[j0] & 0x000000FF |
+             arr[j1] & 0x0000FF00 | 
+             arr[j2] & 0x00FF0000 | 
+             arr[j3] & 0xFF000000;
+    arr[j0] = (arr[j0] & 0xFFFFFF00) | (tmp & 0x000000FF);
+    arr[j1] = (arr[j1] & 0xFFFF00FF) | (tmp & 0x0000FF00);
+    arr[j2] = (arr[j2] & 0xFF00FFFF) | (tmp & 0x00FF0000);
+    arr[j3] = (arr[j3] & 0x00FFFFFF) | (tmp & 0xFF000000);
 }
 
 
 unsigned int byteadd0(unsigned int a, unsigned int b) {
     return
-        (((a&0xFF00FF) + (b&0xFF00FF)) & 0xFF00FF) |
-        (((a&0xFF00FF00) + (b&0xFF00FF00)) & 0xFF00FF00);
+        (((a&0xFF00FFU) + (b&0xFF00FFU)) & 0xFF00FFU) |
+        (((a&0xFF00FF00U) + (b&0xFF00FF00U)) & 0xFF00FF00U);
 }
 
 unsigned int byteadd1(unsigned int a, unsigned int b) {
@@ -48,64 +58,7 @@ unsigned int byteadd3(unsigned int a, unsigned int b) {
     return ((a & LOW7) + (b & LOW7)) ^ ((a ^ b) & HIGH1);
 }
 
-#define testsize 500000000
-
-int alar[testsize];
-int bler[testsize];
-void byteslice() {
-    unsigned int a, b, c;
-    struct timespec start, end;
-
-    for (int i = 0; i < testsize; i++) {
-        alar[i] = rand();
-        bler[i] = rand();
-    }
-
-    unsigned int sum = 0;
-    clock_gettime(1, &start);
-    for (int i = 0; i < testsize; i++) {
-        sum += byteadd0(alar[i], bler[i]);
-    }
-    printf("Sum: %d\n", sum);
-    clock_gettime(1, &end);
-    double elapsed = (end.tv_sec - start.tv_sec) + (end.tv_nsec - start.tv_nsec) / 1e9;
-    printf("byteadd0 Elapsed time: %f seconds\n", elapsed);
-
-    sum = 0;
-    clock_gettime(1, &start);
-    for (int i = 0; i < testsize; i++) {
-        sum += byteadd2(alar[i], bler[i]);
-    }
-    printf("Sum: %d\n", sum);
-    clock_gettime(1, &end);
-    elapsed = (end.tv_sec - start.tv_sec) + (end.tv_nsec - start.tv_nsec) / 1e9;
-    printf("byteadd1 Elapsed time: %f seconds\n", elapsed);
-
-    sum = 0;
-    clock_gettime(1, &start);
-    for (int i = 0; i < testsize; i++) {
-        sum += byteadd2(alar[i], bler[i]);
-    }
-    printf("Sum: %d\n", sum);
-    clock_gettime(1, &end);
-    elapsed = (end.tv_sec - start.tv_sec) + (end.tv_nsec - start.tv_nsec) / 1e9;
-    printf("byteadd2 Elapsed time: %f seconds\n", elapsed);
-
-    sum = 0;
-    clock_gettime(1, &start);
-    for (int i = 0; i < testsize; i++) {
-        sum += byteadd3(alar[i], bler[i]);
-    }
-    printf("Sum: %d\n", sum);
-    clock_gettime(1, &end);
-    elapsed = (end.tv_sec - start.tv_sec) + (end.tv_nsec - start.tv_nsec) / 1e9;
-    printf("byteadd3 Elapsed time: %f seconds\n", elapsed);
-}
-
 int main() {
-    srand(time(0));
-    byteslice();
-    return 0;
     unsigned int keylen = sizeof(key) / sizeof(key[0]);
     unsigned int rnglen = sizeof(rng) / sizeof(rng[0]);
     printf("Keylength: %d\n", keylen);
@@ -114,22 +67,26 @@ int main() {
     struct timespec start, end;
     clock_gettime(1, &start);
 
-    for (key[0] = 0; key[0] < 256; key[0]++) {
-        printf("\r%3d / 256   ", key[0]+1);
+    for (int key0 = 0; key0 < 256; key0++) {
+        key[0] = key0 * 0x01010101;
+        printf("\r%3d / 256   ", key0+1);
         fflush(stdout);
-        for (key[1] = 0; key[1] < 256; key[1]++) {
-            for (key[2] = 0; key[2] < 256; key[2]++) {
+        for (int key1 = 0; key1 < 256; key1++) {
+            key[1] = key1 * 0x01010101;
+            for (int key2 = 0; key2 < 256; key2+=4) {
+                key[2] = key2 * 0x01010101 + 0x03020100;
+
 
                 unsigned int i = 0, j = 0, k = 0;
                 
                 // state init
                 for (i = 0; i < 256; i++) {
-                    state[i] = i;
+                    state[i] = i * 0x01010101;
                 }
 
                 // key schedule
                 for (i = 0; i < 256; i++) {
-                    j += state[i] + key[i % keylen];
+                    j = byteadd0(j, byteadd0(state[i], key[i % keylen]));
                     swap(state, i, j);
                 }
 
@@ -139,23 +96,32 @@ int main() {
                 k = 0;
                 for (int _ = 0; _ < drop; _++) {
                     i++;
-                    j += state[(unsigned char)i];
+                    j = byteadd0(j, state[(unsigned char)i]);
                     swap(state, i, j);
                 }
 
                 // prng
+                int doru0 = 1, doru1 = 1, doru2 = 1, doru3 = 1;
                 for (k = 0; k < rnglen; k++) {
                     i++;
-                    j += state[(unsigned char)i];
+                    j = byteadd0(j, state[(unsigned char)i]);
                     swap(state, i, j);
-                    unsigned int output = state[(unsigned char)((state[(unsigned char)i] + state[(unsigned char)j]))];
-                    if (output != rng[k]) break;
+                    unsigned int output0 = state[(unsigned char)((state[(unsigned char)i] + state[(unsigned char)j]))] & 0xFF;
+                    unsigned int output1 = (state[(unsigned char)((state[(unsigned char)i]>>8) + ((state[(unsigned char)(j>>8)])>>8))] >> 8) & 0xFF;
+                    unsigned int output2 = (state[(unsigned char)((state[(unsigned char)i]>>16) + ((state[(unsigned char)(j>>16)])>>16))] >> 16) & 0xFF;
+                    unsigned int output3 = (state[(unsigned char)((state[(unsigned char)i]>>24) + ((state[(unsigned char)(j>>24)])>>24))] >> 24) & 0xFF;
+                    if (output0 != rng[k]) doru0 = 0;
+                    if (output1 != rng[k]) doru1 = 0;
+                    if (output2 != rng[k]) doru2 = 0;
+                    if (output3 != rng[k]) doru3 = 0;
+                    if (!doru0 & !doru1 & !doru2 & !doru3) break;
                 }
 
                 // check
-                if (k == rnglen) {
-                    printf("Found key: %c%c%c", key[0], key[1], key[2]);
-                }
+                if (doru0) printf("Found key: %c%c%c", key[0]&0xFF, key[1]&0xFF, (key[2]>> 0)&0xFF);
+                if (doru1) printf("Found key: %c%c%c", key[0]&0xFF, key[1]&0xFF, (key[2]>> 8)&0xFF);
+                if (doru2) printf("Found key: %c%c%c", key[0]&0xFF, key[1]&0xFF, (key[2]>>16)&0xFF);
+                if (doru3) printf("Found key: %c%c%c", key[0]&0xFF, key[1]&0xFF, (key[2]>>24)&0xFF);
             }
         }
     }
