@@ -6,7 +6,7 @@
 
 unsigned int state[256];
 unsigned int key[] = {0, 0, 0};
-unsigned int rng[] = {144,226,185,161,192,43,68,20,36,108};
+unsigned char rng[] = {144,226,185,161,192,43,68,20,36,108};
 int drop = 256;
 
 #define CARRY_MASK 0x01010100
@@ -71,12 +71,10 @@ int main() {
         key[0] = key0 * 0x01010101;
         printf("\r%3d / 256   ", key0+1);
         fflush(stdout);
-        for (int key1 = 0; key1 < 256; key1++) {
-            key[1] = key1 * 0x01010101;
-            for (int key2 = 0; key2 < 256; key2+=4) {
-                key[2] = key2 * 0x01010101 + 0x03020100;
-
-
+        key[1] = 0;
+        while (1) {
+            key[2] = 0x03020100;
+            while (1) {
                 unsigned int i = 0, j = 0, k = 0;
                 
                 // state init
@@ -106,10 +104,10 @@ int main() {
                     i++;
                     j = byteadd0(j, state[(unsigned char)i]);
                     swap(state, i, j);
-                    unsigned int output0 = state[(unsigned char)((state[(unsigned char)i] + state[(unsigned char)j]))] & 0xFF;
-                    unsigned int output1 = (state[(unsigned char)((state[(unsigned char)i]>>8) + ((state[(unsigned char)(j>>8)])>>8))] >> 8) & 0xFF;
-                    unsigned int output2 = (state[(unsigned char)((state[(unsigned char)i]>>16) + ((state[(unsigned char)(j>>16)])>>16))] >> 16) & 0xFF;
-                    unsigned int output3 = (state[(unsigned char)((state[(unsigned char)i]>>24) + ((state[(unsigned char)(j>>24)])>>24))] >> 24) & 0xFF;
+                    unsigned char output0 = state[(unsigned char)((state[(unsigned char)i]      +   state[(unsigned char) j     ]     ))];
+                    unsigned char output1 = state[(unsigned char)((state[(unsigned char)i]>>8)  + ((state[(unsigned char)(j>>8 )])>>8 ))] >> 8;
+                    unsigned char output2 = state[(unsigned char)((state[(unsigned char)i]>>16) + ((state[(unsigned char)(j>>16)])>>16))] >> 16;
+                    unsigned char output3 = state[(unsigned char)((state[(unsigned char)i]>>24) + ((state[(unsigned char)(j>>24)])>>24))] >> 24;
                     if (output0 != rng[k]) doru0 = 0;
                     if (output1 != rng[k]) doru1 = 0;
                     if (output2 != rng[k]) doru2 = 0;
@@ -122,7 +120,12 @@ int main() {
                 if (doru1) printf("Found key: %c%c%c", key[0]&0xFF, key[1]&0xFF, (key[2]>> 8)&0xFF);
                 if (doru2) printf("Found key: %c%c%c", key[0]&0xFF, key[1]&0xFF, (key[2]>>16)&0xFF);
                 if (doru3) printf("Found key: %c%c%c", key[0]&0xFF, key[1]&0xFF, (key[2]>>24)&0xFF);
+
+                if (key[2] == 0xfffefdfc) break;
+                key[2] += 0x04040404;
             }
+            if (key[1] == 0xffffffff) break;
+            key[1] += 0x01010101;
         }
     }
     clock_gettime(1, &end);
