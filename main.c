@@ -29,51 +29,27 @@ void swap(unsigned long long *arr, unsigned char i, unsigned long long j) {
              arr[j5] & 0x0000FF0000000000ULL |
              arr[j6] & 0x00FF000000000000ULL |
              arr[j7] & 0xFF00000000000000ULL;
-    arr[j0] = (arr[j0] & 0xFFFFFFFFFFFFFF00) | (tmp & 0x00000000000000FF);
-    arr[j1] = (arr[j1] & 0xFFFFFFFFFFFF00FF) | (tmp & 0x000000000000FF00);
-    arr[j2] = (arr[j2] & 0xFFFFFFFFFF00FFFF) | (tmp & 0x0000000000FF0000);
-    arr[j3] = (arr[j3] & 0xFFFFFFFF00FFFFFF) | (tmp & 0x00000000FF000000);
-    arr[j4] = (arr[j4] & 0xFFFFFF00FFFFFFFF) | (tmp & 0x000000FF00000000);
-    arr[j5] = (arr[j5] & 0xFFFF00FFFFFFFFFF) | (tmp & 0x0000FF0000000000);
-    arr[j6] = (arr[j6] & 0xFF00FFFFFFFFFFFF) | (tmp & 0x00FF000000000000);
-    arr[j7] = (arr[j7] & 0x00FFFFFFFFFFFFFF) | (tmp & 0xFF00000000000000);
+    arr[j0] = (arr[j0] & 0xFFFFFFFFFFFFFF00ULL) | (tmp & 0x00000000000000FFULL);
+    arr[j1] = (arr[j1] & 0xFFFFFFFFFFFF00FFULL) | (tmp & 0x000000000000FF00ULL);
+    arr[j2] = (arr[j2] & 0xFFFFFFFFFF00FFFFULL) | (tmp & 0x0000000000FF0000ULL);
+    arr[j3] = (arr[j3] & 0xFFFFFFFF00FFFFFFULL) | (tmp & 0x00000000FF000000ULL);
+    arr[j4] = (arr[j4] & 0xFFFFFF00FFFFFFFFULL) | (tmp & 0x000000FF00000000ULL);
+    arr[j5] = (arr[j5] & 0xFFFF00FFFFFFFFFFULL) | (tmp & 0x0000FF0000000000ULL);
+    arr[j6] = (arr[j6] & 0xFF00FFFFFFFFFFFFULL) | (tmp & 0x00FF000000000000ULL);
+    arr[j7] = (arr[j7] & 0x00FFFFFFFFFFFFFFULL) | (tmp & 0xFF00000000000000ULL);
 }
 
 
-unsigned long long byteadd0(unsigned long long a, unsigned long long b) {
+unsigned long long byteadd(unsigned long long a, unsigned long long b) {
     return
         (((a&0x00FF00FF00FF00FFULL) + (b&0x00FF00FF00FF00FFULL)) & 0x00FF00FF00FF00FFULL) |
         (((a&0xFF00FF00FF00FF00ULL) + (b&0xFF00FF00FF00FF00ULL)) & 0xFF00FF00FF00FF00ULL);
 }
 
-unsigned long long byteadd03(unsigned long long a, unsigned long long b, unsigned long long c) {
+unsigned long long byteadd3(unsigned long long a, unsigned long long b, unsigned long long c) {
     return
         (((a&0x00FF00FF00FF00FFULL) + (b&0x00FF00FF00FF00FFULL) + (c&0x00FF00FF00FF00FFULL)) & 0x00FF00FF00FF00FFULL) |
         (((a&0xFF00FF00FF00FF00ULL) + (b&0xFF00FF00FF00FF00ULL) + (c&0xFF00FF00FF00FF00ULL)) & 0xFF00FF00FF00FF00ULL);
-}
-
-unsigned int byteadd1(unsigned int a, unsigned int b) {
-    return
-        ((a + b) & 0xFF) |
-        (((a&0xFF00) + (b&0xFF00)) & 0xFF00) |
-        (((a&0xFF0000) + (b&0xFF0000)) & 0xFF0000) |
-        ((a&0xFF000000) + (b&0xFF000000));
-}
-
-unsigned int byteadd2(unsigned int a, unsigned int b) {
-    unsigned int c = a + b;
-    unsigned int cry = ((a ^ b ^ c) & CARRY_MASK);
-    if ((!(c & 0xFF0000))) c += (cry&0x10000)<<8;
-    if ((!(c & 0xFF00))) c += (cry&0x100)<<8;
-    c -= cry;
-    return c;
-}
-
-unsigned int byteadd3(unsigned int a, unsigned int b) {
-    const unsigned int LOW7  = 0x7F7F7F7F;
-    const unsigned int HIGH1 = 0x80808080;
-
-    return ((a & LOW7) + (b & LOW7)) ^ ((a ^ b) & HIGH1);
 }
 
 int main() {
@@ -102,7 +78,7 @@ int main() {
 
                 // key schedule
                 for (i = 0; i < 256; i++) {
-                    j = byteadd03(j, state[i], key[i % keylen]);
+                    j = byteadd3(j, state[i], key[i % keylen]);
                     swap(state, i, j);
                 }
 
@@ -112,7 +88,7 @@ int main() {
                 k = 0;
                 for (int _ = 0; _ < drop; _++) {
                     i++;
-                    j = byteadd0(j, state[(unsigned char)i]);
+                    j = byteadd(j, state[(unsigned char)i]);
                     swap(state, i, j);
                 }
 
@@ -121,7 +97,7 @@ int main() {
                 int doru4 = 1, doru5 = 1, doru6 = 1, doru7 = 1;
                 for (k = 0; k < rnglen; k++) {
                     i++;
-                    j = byteadd0(j, state[(unsigned char)i]);
+                    j = byteadd(j, state[(unsigned char)i]);
                     swap(state, i, j);
                     unsigned char output0 = state[(unsigned char)((state[(unsigned char)i]      +   state[(unsigned char) j     ]     ))];
                     unsigned char output1 = state[(unsigned char)((state[(unsigned char)i]>>8)  + ((state[(unsigned char)(j>>8 )])>>8 ))] >> 8;
