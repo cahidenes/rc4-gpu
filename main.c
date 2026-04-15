@@ -34,6 +34,12 @@ unsigned int byteadd0(unsigned int a, unsigned int b) {
         (((a&0xFF00FF00U) + (b&0xFF00FF00U)) & 0xFF00FF00U);
 }
 
+unsigned int byteadd03(unsigned int a, unsigned int b, unsigned int c) {
+    return
+        (((a&0xFF00FFU) + (b&0xFF00FFU) + (c&0xFF00FFU)) & 0xFF00FFU) |
+        (((a&0xFF00FF00U) + (b&0xFF00FF00U) + (c&0xFF00FF00U)) & 0xFF00FF00U);
+}
+
 unsigned int byteadd1(unsigned int a, unsigned int b) {
     return
         ((a + b) & 0xFF) |
@@ -84,7 +90,7 @@ int main() {
 
                 // key schedule
                 for (i = 0; i < 256; i++) {
-                    j = byteadd0(j, byteadd0(state[i], key[i % keylen]));
+                    j = byteadd03(j, state[i], key[i % keylen]);
                     swap(state, i, j);
                 }
 
