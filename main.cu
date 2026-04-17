@@ -27,8 +27,8 @@ __global__ void keySearch() {
     if (t >= 65536) return;
 
     uchar key[] = { (uchar)(t >> 8), (uchar)t, 0, 0};
-    __shared__ uchar sd[256*192];
-    uchar *state = sd + 256 * threadIdx.x;
+    __shared__ uchar sd[258*128];
+    uchar *state = sd + 258 * threadIdx.x;
     uchar rng[] = {190,170,77,69,233,83,34,153,156,53};
 
     key[2] = 0;
@@ -95,7 +95,7 @@ int main() {
 
     cudaEventRecord(start);
 
-    keySearch<<<342, 192>>>();
+    keySearch<<<512, 128>>>();
     ERR
     cudaDeviceSynchronize();
     ERR
