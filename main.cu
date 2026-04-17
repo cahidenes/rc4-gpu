@@ -34,10 +34,10 @@ __global__ void keySearch() {
     key[2] = 0;
     while (1) {
         key[3] = 0;
+        if (blockIdx.x == 0 && threadIdx.x == 0) {
+            printf("\r%3d / 256   ", key[2]+1);
+        }
         while (1) {
-            if (blockIdx.x == 0 && threadIdx.x == 0) {
-                printf("\r%3d / 256   ", key[2]+1);
-            }
 
             uchar i = 0, j = 0, k = 0;
             
@@ -51,7 +51,7 @@ __global__ void keySearch() {
             // key schedule
             i = 0;
             while (1) {
-                j += state[i] + key[i % KEYLEN];
+                j += state[i] + key[i & 3];
                 swap(state, i, j);
                 if (i == 255) break;
                 i++;
