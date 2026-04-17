@@ -2,66 +2,85 @@
 #include <cuda_runtime_api.h>
 #include <stdio.h>
 
-#define KEYLEN 3
+#define KEYLEN 4
 #define DROP 256
 #define RNGLEN 10
+#define ERR {\
+    cudaError_t err = cudaGetLastError(); \
+    if (err != cudaSuccess) { \
+        printf("CUDA error: %s\n", cudaGetErrorString(err)); \
+        exit(1); \
+    } \
+}
 
 typedef unsigned int uint;
 typedef unsigned char uchar;
 
-__device__ void swap(uint *arr, uchar i, uchar j) {
-    uint tmp = arr[i];
+__device__ void swap(uchar *arr, uchar i, uchar j) {
+    uchar tmp = arr[i];
     arr[i] = arr[j];
     arr[j] = tmp;
 }
 
 __global__ void keySearch() {
 
-    uint key[] = { blockIdx.x, threadIdx.x, 0};
-    uint state[256];
-    uint rng[] = {144,226,185,161,192,43,68,20,36,108};
+    uchar key[] = { (uchar)blockIdx.x, (uchar)threadIdx.x, 0, 0};
+    uchar state[256];
+    uchar rng[] = {190,170,77,69,233,83,34,153,156,53};
 
-    for (key[2] = 0; key[2] < 256; key[2]++) {
-        if (blockIdx.x == 0 && threadIdx.x == 0) {
-            printf("\r%3d / 256   ", key[2]+1);
-        }
+    while (1) {
+        key[3] = 0;
+        while (1) {
+            if (blockIdx.x == 0 && threadIdx.x == 0) {
+                printf("\r%3d / 256   ", key[2]+1);
+            }
 
-        uint i = 0, j = 0, k = 0;
-        
-        // state init
-        for (i = 0; i < 256; i++) {
-            state[i] = i;
-        }
+            uchar i = 0, j = 0, k = 0;
+            
+            // state init
+            while (1) {
+                state[i] = i;
+                if (i == 255) break;
+                i++;
+            }
 
-        // key schedule
-        for (i = 0; i < 256; i++) {
-            j += state[i] + key[i % KEYLEN];
-            swap(state, i, j);
-        }
+            // key schedule
+            i = 0;
+            while (1) {
+                j += state[i] + key[i % KEYLEN];
+                swap(state, i, j);
+                if (i == 255) break;
+                i++;
+            }
 
-        // drop
-        i = 0;
-        j = 0;
-        k = 0;
-        for (int _ = 0; _ < DROP; _++) {
-            i++;
-            j += state[(uchar)i];
-            swap(state, i, j);
-        }
+            // drop
+            i = 0;
+            j = 0;
+            k = 0;
+            for (int _ = 0; _ < DROP; _++) {
+                i++;
+                j += state[(uchar)i];
+                swap(state, i, j);
+            }
 
-        // prng
-        for (k = 0; k < RNGLEN; k++) {
-            i++;
-            j += state[(uchar)i];
-            swap(state, i, j);
-            uint output = state[(uchar)((state[(uchar)i] + state[(uchar)j]))];
-            if (output != rng[k]) break;
-        }
+            // prng
+            for (k = 0; k < RNGLEN; k++) {
+                i++;
+                j += state[(uchar)i];
+                swap(state, i, j);
+                uint output = state[(uchar)((state[(uchar)i] + state[(uchar)j]))];
+                if (output != rng[k]) break;
+            }
 
-        // check
-        if (k == RNGLEN) {
-            printf("Found key: %c%c%c", key[0], key[1], key[2]);
+            // check
+            if (k == RNGLEN) {
+                printf("Found key: %c%c%c%c", key[0], key[1], key[2], key[3]);
+            }
+            if (key[3] == 255) break;
+            key[3]++;
         }
+        if (key[2] == 255) break;
+        key[2]++;
     }
 }
 
@@ -73,13 +92,10 @@ int main() {
     cudaEventRecord(start);
 
     keySearch<<<256, 256>>>();
+    ERR
     cudaDeviceSynchronize();
+    ERR
     printf("\n");
-    cudaError_t err = cudaGetLastError();
-    if (err != cudaSuccess) {
-        printf("CUDA error: %s\n", cudaGetErrorString(err));
-        exit(1);
-    }
     cudaEventRecord(stop);
     cudaEventSynchronize(stop);
 
