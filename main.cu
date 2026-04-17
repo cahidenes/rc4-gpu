@@ -23,12 +23,15 @@ __device__ void swap(uchar *arr, uchar i, uchar j) {
 }
 
 __global__ void keySearch() {
+    uint t = blockIdx.x * blockDim.x + threadIdx.x;
+    if (t >= 65536) return;
 
-    uchar key[] = { (uchar)(blockIdx.x >> 1), (uchar)(threadIdx.x | ((blockIdx.x & 1) << 7)), 0, 0};
-    __shared__ uchar sd[256*128];
+    uchar key[] = { (uchar)(t >> 8), (uchar)t, 0, 0};
+    __shared__ uchar sd[256*192];
     uchar *state = sd + 256 * threadIdx.x;
     uchar rng[] = {190,170,77,69,233,83,34,153,156,53};
 
+    key[2] = 0;
     while (1) {
         key[3] = 0;
         while (1) {
@@ -92,7 +95,7 @@ int main() {
 
     cudaEventRecord(start);
 
-    keySearch<<<512, 128>>>();
+    keySearch<<<342, 192>>>();
     ERR
     cudaDeviceSynchronize();
     ERR
