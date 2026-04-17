@@ -4,52 +4,55 @@
 #include <math.h>
 #include <immintrin.h>
 
+typedef unsigned char uchar;
+
 __m256i state[256];
 __m256i key[3];
-unsigned char rng[] = {144,226,185,161,192,43,68,20,36,108};
+uchar rng[] = {144,226,185,161,192,43,68,20,36,108};
 int drop = 256;
 
-void swap(__m256i *arr, unsigned char i, __m256i j) {
-    unsigned char js[32];
+
+void swap(__m256i *arr, uchar i, __m256i j) {
+    uchar js[32];
     _mm256_storeu_si256((__m256i*)js, j);
 
     __m256i tmp = state[i];
     state[i] = _mm256_set_epi8(
-        ((unsigned char*)&state[js[31]])[31],
-        ((unsigned char*)&state[js[30]])[30],
-        ((unsigned char*)&state[js[29]])[29],
-        ((unsigned char*)&state[js[28]])[28],
-        ((unsigned char*)&state[js[27]])[27],
-        ((unsigned char*)&state[js[26]])[26],
-        ((unsigned char*)&state[js[25]])[25],
-        ((unsigned char*)&state[js[24]])[24],
-        ((unsigned char*)&state[js[23]])[23],
-        ((unsigned char*)&state[js[22]])[22],
-        ((unsigned char*)&state[js[21]])[21],
-        ((unsigned char*)&state[js[20]])[20],
-        ((unsigned char*)&state[js[19]])[19],
-        ((unsigned char*)&state[js[18]])[18],
-        ((unsigned char*)&state[js[17]])[17],
-        ((unsigned char*)&state[js[16]])[16],
-        ((unsigned char*)&state[js[15]])[15],
-        ((unsigned char*)&state[js[14]])[14],
-        ((unsigned char*)&state[js[13]])[13],
-        ((unsigned char*)&state[js[12]])[12],
-        ((unsigned char*)&state[js[11]])[11],
-        ((unsigned char*)&state[js[10]])[10],
-        ((unsigned char*)&state[js[9]])[9],
-        ((unsigned char*)&state[js[8]])[8],
-        ((unsigned char*)&state[js[7]])[7],
-        ((unsigned char*)&state[js[6]])[6],
-        ((unsigned char*)&state[js[5]])[5],
-        ((unsigned char*)&state[js[4]])[4],
-        ((unsigned char*)&state[js[3]])[3],
-        ((unsigned char*)&state[js[2]])[2],
-        ((unsigned char*)&state[js[1]])[1],
-        ((unsigned char*)&state[js[0]])[0]
+        ((uchar*)&state[js[31]])[31],
+        ((uchar*)&state[js[30]])[30],
+        ((uchar*)&state[js[29]])[29],
+        ((uchar*)&state[js[28]])[28],
+        ((uchar*)&state[js[27]])[27],
+        ((uchar*)&state[js[26]])[26],
+        ((uchar*)&state[js[25]])[25],
+        ((uchar*)&state[js[24]])[24],
+        ((uchar*)&state[js[23]])[23],
+        ((uchar*)&state[js[22]])[22],
+        ((uchar*)&state[js[21]])[21],
+        ((uchar*)&state[js[20]])[20],
+        ((uchar*)&state[js[19]])[19],
+        ((uchar*)&state[js[18]])[18],
+        ((uchar*)&state[js[17]])[17],
+        ((uchar*)&state[js[16]])[16],
+        ((uchar*)&state[js[15]])[15],
+        ((uchar*)&state[js[14]])[14],
+        ((uchar*)&state[js[13]])[13],
+        ((uchar*)&state[js[12]])[12],
+        ((uchar*)&state[js[11]])[11],
+        ((uchar*)&state[js[10]])[10],
+        ((uchar*)&state[js[9]])[9],
+        ((uchar*)&state[js[8]])[8],
+        ((uchar*)&state[js[7]])[7],
+        ((uchar*)&state[js[6]])[6],
+        ((uchar*)&state[js[5]])[5],
+        ((uchar*)&state[js[4]])[4],
+        ((uchar*)&state[js[3]])[3],
+        ((uchar*)&state[js[2]])[2],
+        ((uchar*)&state[js[1]])[1],
+        ((uchar*)&state[js[0]])[0]
     );
     for (int k = 0; k < 32; k++) {
-        ((unsigned char*)&state[js[k]])[k] = ((unsigned char*)&tmp)[k];
+        ((uchar*)&state[js[k]])[k] = ((uchar*)&tmp)[k];
     }
 }
 
@@ -107,7 +110,7 @@ int main() {
                 k = 0;
                 for (int _ = 0; _ < drop; _++) {
                     i++;
-                    j = byteadd(j, state[(unsigned char)i]);
+                    j = byteadd(j, state[(uchar)i]);
                     swap(state, i, j);
                 }
 
@@ -115,15 +118,15 @@ int main() {
                 unsigned int doru = -1;
                 for (k = 0; k < rnglen; k++) {
                     i++;
-                    j = byteadd(j, state[(unsigned char)i]);
+                    j = byteadd(j, state[(uchar)i]);
                     swap(state, i, j);
-                    unsigned char si[32], js[32];
-                    _mm256_storeu_si256((__m256i*)si, state[(unsigned char)i]);
+                    uchar si[32], js[32];
+                    _mm256_storeu_si256((__m256i*)si, state[(uchar)i]);
                     _mm256_storeu_si256((__m256i*)js, j);
                     for (int l = 0; l < 32; l++) {
-                        unsigned char first_lookup = si[l];
-                        unsigned char second_lookup = ((unsigned char*)&state[js[l]])[l];
-                        unsigned char output = ((unsigned char*)&state[(unsigned char)(first_lookup + second_lookup)])[l];
+                        uchar first_lookup = si[l];
+                        uchar second_lookup = ((uchar*)&state[js[l]])[l];
+                        uchar output = ((uchar*)&state[(uchar)(first_lookup + second_lookup)])[l];
                         doru &= ~((unsigned int)(output != rng[k]) << l);
                     }
                     if (!doru) break;
@@ -131,7 +134,7 @@ int main() {
 
                 // check
                 if (doru)
-                    printf("Found key: %c%c%c", (unsigned char)key0, (unsigned char)key1, key2 + __builtin_ctz(doru));
+                    printf("Found key: %c%c%c", (uchar)key0, (uchar)key1, key2 + __builtin_ctz(doru));
             }
         }
     }
