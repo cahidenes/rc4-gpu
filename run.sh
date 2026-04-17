@@ -1,3 +1,4 @@
-clang main.c -march=native -O3 -o main -lm -lpthread && ./main
-read bekle
+clear
+nvcc main.cu -o main -O3 && ./main
 rm main
+read bekle
