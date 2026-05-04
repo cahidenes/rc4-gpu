@@ -13,4 +13,6 @@ case "$1" in
 esac
 
 [ -f main ] && rm main
-read -p "\nPress Enter to exit..." bekle
+
+echo
+read -p "Press Enter to exit... " bekle
