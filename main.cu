@@ -48,11 +48,13 @@ __global__ void keySearch(char* result) {
         uchar i = t, j = 0, k = 0;
         
         // state init
+        #pragma unroll
         while (1) {
             uint4* vecsd = (uint4*)sd[i];
             uint4 val;
             uint v = i * 0x01010101;
             val.x = v; val.y = v; val.z = v; val.w = v;
+            #pragma unroll
             for (int l = 0; l < THREADS/16; l++) {
                 vecsd[l] = val;
             }
@@ -62,8 +64,9 @@ __global__ void keySearch(char* result) {
 
         // key schedule
         i = 0;
+        #pragma unroll
         while (1) {
-            j += sd[i][t] + key[i % KEYLEN];
+            j += sd[i][t] + key[i & 3];
             swap(sd, i, j, t);
             if (i == 255) break;
             i++;
@@ -73,6 +76,7 @@ __global__ void keySearch(char* result) {
         i = 0;
         j = 0;
         k = 0;
+        #pragma unroll
         for (int _ = 0; _ < DROP; _++) {
             i++;
             j += sd[i][t];
@@ -80,12 +84,13 @@ __global__ void keySearch(char* result) {
         }
 
         // prng
+        #pragma unroll
         for (k = 0; k < RNGLEN; k++) {
             i++;
             j += sd[i][t];
-            swap(sd, i, j, t);
             uint output = sd[(uchar)((sd[i][t] + sd[j][t]))][t];
             if (output != rng[k]) break;
+            swap(sd, i, j, t);
         }
 
         // check
