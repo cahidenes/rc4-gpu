@@ -45,13 +45,19 @@ __global__ void keySearch(char* result) {
     key[3] = 0;
     while (1) {
 
-        uchar i = 0, j = 0, k = 0;
+        uchar i = t, j = 0, k = 0;
         
         // state init
         while (1) {
-            sd[i][t] = i;
-            if (i == 255) break;
-            i++;
+            uint4* vecsd = (uint4*)sd[i];
+            uint4 val;
+            uint v = i * 0x01010101;
+            val.x = v; val.y = v; val.z = v; val.w = v;
+            for (int l = 0; l < THREADS/16; l++) {
+                vecsd[l] = val;
+            }
+            i += THREADS;
+            if (i == t) break;
         }
 
         // key schedule
@@ -69,16 +75,16 @@ __global__ void keySearch(char* result) {
         k = 0;
         for (int _ = 0; _ < DROP; _++) {
             i++;
-            j += sd[(uchar)i][t];
+            j += sd[i][t];
             swap(sd, i, j, t);
         }
 
         // prng
         for (k = 0; k < RNGLEN; k++) {
             i++;
-            j += sd[(uchar)i][t];
+            j += sd[i][t];
             swap(sd, i, j, t);
-            uint output = sd[(uchar)((sd[(uchar)i][t] + sd[(uchar)j][t]))][t];
+            uint output = sd[(uchar)((sd[i][t] + sd[j][t]))][t];
             if (output != rng[k]) break;
         }
 
@@ -109,10 +115,9 @@ int main() {
     cudaMalloc(&d_result, KEYLEN);
 
     keySearch<<<(256*256*256+THREADS-1)/THREADS, THREADS>>>(d_result);
-    ERR
-#ifdef PRINT
     cudaDeviceSynchronize();
     ERR
+#ifdef PRINT
     printf("\n");
 #else
     cudaMemcpy(h_result, d_result, KEYLEN, cudaMemcpyDeviceToHost);
