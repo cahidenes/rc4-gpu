@@ -113,13 +113,11 @@ __global__ void keySearch(char* result) {
             j = j1 + tmp3;
 
             i1new = sd[j][t];
-            if (j1 == i) {
-                inew = tmp2;
-            } else {
-                inew = sd[j1][t];
-                sd[j1][t] = tmp1;
-            }
+            inew = sd[j1][t];
+            if (j1 != i) j1new = tmp1;
+            else j1new = inew;
 
+            sd[j1][t] = j1new;
             sd[im1][t] = inew;
             sd[i][t] = i1new;
             sd[j][t] = tmp3;
