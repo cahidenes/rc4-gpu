@@ -74,13 +74,14 @@ __global__ void keySearch(char* result) {
 
             j1 = j + tmp1 + key[i & 3];
 
-            tmp3 = tmp2;
             if (j1 == i+1) tmp3 = tmp1;
+            else tmp3 = tmp2;
 
             j = j1 + tmp3 + key[(i+1) & 3];
 
             i1new = sd[j][t];
             inew = sd[j1][t];
+
             if (j1 != i+1) j1new = tmp1;
             else j1new = inew;
 
@@ -175,11 +176,11 @@ int main() {
     float seconds = 0;
     cudaEventElapsedTime(&seconds, start, stop);
     seconds /= 1000;
-    printf("Time: %.2f seconds\n", seconds);
+    printf("Time: %.4f seconds\n", seconds);
     float search_space = pow(2, KEYLEN*8.0);
     float search_space_per_second = search_space / seconds;
     float searched_bits = log2(search_space_per_second);
-    printf("%.2f bits / second\n", searched_bits);
+    printf("%.4f bits / second\n", searched_bits);
 
     cudaEventDestroy(start);
     cudaEventDestroy(stop); 
