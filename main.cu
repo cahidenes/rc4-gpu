@@ -34,7 +34,7 @@ __global__ void keySearch(char* result) {
 
     uchar key[] = { (uchar)(n >> 16), (uchar)(n >> 8), (uchar)n, 0};
     __shared__ uchar sd[256][THREADS];
-    const uchar rng[] = {190,170,77,69,233,83,34,153,156,53}; // Key: ITU!
+    const uchar rng[] = {40,57,156,192,76,53,177,168,210,24}; // Key: ITU!
     // const uchar rng[] = {193,61,151,186,145,207,92,210,9,54}; // Key: _ITU_
 
 #ifdef PRINT
@@ -64,23 +64,67 @@ __global__ void keySearch(char* result) {
 
         // key schedule
         i = 0;
+        uchar j1;
+        uchar tmp1, tmp2, tmp3;
+        uchar inew, i1new;
         #pragma unroll
         while (1) {
-            j += sd[i][t] + key[i & 3];
-            swap(sd, i, j, t);
-            if (i == 255) break;
-            i++;
+            tmp1 = sd[i][t];
+            tmp2 = sd[i+1][t];
+
+            j1 = j + tmp1 + key[i & 3];
+
+            if (j1 == i+1) tmp3 = tmp1;
+            else tmp3 = tmp2;
+
+            j = j1 + tmp3 + key[(i+1) & 3];
+
+            i1new = sd[j][t];
+            if (j1 == i+1) {
+                inew = tmp2;
+            } else {
+                inew = sd[j1][t];
+                sd[j1][t] = tmp1;
+            }
+
+            sd[i][t] = inew;
+            sd[i+1][t] = i1new;
+            sd[j][t] = tmp3;
+
+            if (i == 254) break;
+            i += 2;
         }
 
         // drop
         i = 0;
         j = 0;
         k = 0;
+        uchar im1;
         #pragma unroll
-        for (int _ = 0; _ < DROP; _++) {
-            i++;
-            j += sd[i][t];
-            swap(sd, i, j, t);
+        for (int _ = 0; _ < DROP/2; _++) {
+            i += 2;
+            im1 = i-1;
+
+            tmp1 = sd[im1][t];
+            tmp2 = sd[i][t];
+
+            j1 = j + tmp1;
+            if (j1 == i) tmp3 = tmp1;
+            else tmp3 = tmp2;
+
+            j = j1 + tmp3;
+
+            i1new = sd[j][t];
+            if (j1 == i) {
+                inew = tmp2;
+            } else {
+                inew = sd[j1][t];
+                sd[j1][t] = tmp1;
+            }
+
+            sd[im1][t] = inew;
+            sd[i][t] = i1new;
+            sd[j][t] = tmp3;
         }
 
         // prng
