@@ -74,14 +74,14 @@ __global__ void keySearch(char* result) {
 
             j1 = j + tmp1 + key[i & 3];
 
-            if (j1 == i+1) tmp2 = tmp1;
+            if (j1 == i+1) [[unlikely]] tmp2 = tmp1;
 
             j = j1 + tmp2 + key[(i+1) & 3];
 
             i1new = sd[j][t];
             inew = sd[j1][t];
 
-            if (j1 != i+1) j1new = tmp1;
+            if (j1 != i+1) [[likely]] j1new = tmp1;
             else j1new = inew;
 
             sd[j1][t] = j1new;
@@ -107,13 +107,13 @@ __global__ void keySearch(char* result) {
             tmp2 = sd[i][t];
 
             j1 = j + tmp1;
-            if (j1 == i) tmp2 = tmp1;
+            if (j1 == i) [[unlikely]] tmp2 = tmp1;
 
             j = j1 + tmp2;
 
             i1new = sd[j][t];
             inew = sd[j1][t];
-            if (j1 != i) j1new = tmp1;
+            if (j1 != i) [[likely]] j1new = tmp1;
             else j1new = inew;
 
             sd[j1][t] = j1new;
