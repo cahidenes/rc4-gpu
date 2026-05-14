@@ -65,7 +65,7 @@ __global__ void keySearch(char* result) {
         // key schedule
         i = 0;
         uchar j1;
-        uchar tmp1, tmp2, tmp3;
+        uchar tmp1, tmp2;
         uchar inew, i1new, j1new;
         #pragma unroll
         while (1) {
@@ -74,10 +74,9 @@ __global__ void keySearch(char* result) {
 
             j1 = j + tmp1 + key[i & 3];
 
-            if (j1 == i+1) tmp3 = tmp1;
-            else tmp3 = tmp2;
+            if (j1 == i+1) tmp2 = tmp1;
 
-            j = j1 + tmp3 + key[(i+1) & 3];
+            j = j1 + tmp2 + key[(i+1) & 3];
 
             i1new = sd[j][t];
             inew = sd[j1][t];
@@ -88,7 +87,7 @@ __global__ void keySearch(char* result) {
             sd[j1][t] = j1new;
             sd[i][t] = inew;
             sd[i+1][t] = i1new;
-            sd[j][t] = tmp3;
+            sd[j][t] = tmp2;
 
             if (i == 254) break;
             i += 2;
@@ -108,10 +107,9 @@ __global__ void keySearch(char* result) {
             tmp2 = sd[i][t];
 
             j1 = j + tmp1;
-            if (j1 == i) tmp3 = tmp1;
-            else tmp3 = tmp2;
+            if (j1 == i) tmp2 = tmp1;
 
-            j = j1 + tmp3;
+            j = j1 + tmp2;
 
             i1new = sd[j][t];
             inew = sd[j1][t];
@@ -121,7 +119,7 @@ __global__ void keySearch(char* result) {
             sd[j1][t] = j1new;
             sd[im1][t] = inew;
             sd[i][t] = i1new;
-            sd[j][t] = tmp3;
+            sd[j][t] = tmp2;
         }
 
         // prng
