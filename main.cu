@@ -5,7 +5,7 @@
 #define PRINT
 
 #define KEYLEN 4
-#define DROP 256
+#define DROP 0
 #define RNGLEN 10
 #define THREADS 32
 
