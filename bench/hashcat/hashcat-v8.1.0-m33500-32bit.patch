@@ -1,0 +1,236 @@
+AGENTS.md
+bridges
+BUILD_Android.md
+BUILD_CYGWIN.md
+BUILD_Docker.md
+BUILD_macOS.md
+BUILD.md
+BUILD_MSYS2.md
+BUILD_WSL.md
+cache
+charsets
+CONTRIBUTING.md
+deps
+docker
+docs
+example0.cmd
+example0.hash
+example0.sh
+example400.cmd
+example400.hash
+example400.sh
+example500.cmd
+example500.hash
+example500.sh
+example.dict
+extra
+feeds
+hashcat
+hashcat.hcstat2
+hashcat.log
+hashcat.restore.2026-12-09_14-33-30
+hashcat.restore.2026-12-09_14-34-04
+hashcat.restore.2026-12-09_14-35-10
+hashcat.restore.2026-12-09_14-35-23
+hashcat.restore.2026-12-09_14-40-16
+include
+libhashcat.so.8.2
+Makefile
+masks
+modules
+obj
+OpenCL
+pcfg
+Python
+README.md
+rules
+RUNTIME_Docker.md
+Rust
+SECURITY.md
+src
+tables
+tokensets
+tools
+tunings
+diff --git a/OpenCL/inc_cipher_rc4.cl b/OpenCL/inc_cipher_rc4.cl
+index 0f5b00a..63d5ee7 100644
+--- a/OpenCL/inc_cipher_rc4.cl
++++ b/OpenCL/inc_cipher_rc4.cl
+@@ -200,6 +200,43 @@ DECLSPEC void rc4_init_40 (LOCAL_AS u32 *S, PRIVATE_AS const u32 *key, const RC4
+   j += GET_KEY8 (S, 255, lid) + d0; rc4_swap (S, 255, j, lid);
+ }
+ 
++DECLSPEC void rc4_init_32 (LOCAL_AS u32 *S, PRIVATE_AS const u32 *key, const RC4_LID_TYPE lid)
++{
++  u32 v = 0x03020100;
++  u32 a = 0x04040404;
++
++  #ifdef _unroll
++  #pragma unroll
++  #endif
++  for (u8 i = 0; i < 64; i++)
++  {
++    SET_KEY32 (S, i, v, lid); v += a;
++  }
++
++  const u8 d0 = v8a_from_v32_S (key[0]);
++  const u8 d1 = v8b_from_v32_S (key[0]);
++  const u8 d2 = v8c_from_v32_S (key[0]);
++  const u8 d3 = v8d_from_v32_S (key[0]);
++
++  u8 j = 0;
++
++  #ifdef _unroll
++  #pragma unroll
++  #endif
++  for (u32 i = 0; i < 252; i += 4)
++  {
++    j += GET_KEY8 (S, i + 0, lid) + d0; rc4_swap (S, i + 0, j, lid);
++    j += GET_KEY8 (S, i + 1, lid) + d1; rc4_swap (S, i + 1, j, lid);
++    j += GET_KEY8 (S, i + 2, lid) + d2; rc4_swap (S, i + 2, j, lid);
++    j += GET_KEY8 (S, i + 3, lid) + d3; rc4_swap (S, i + 3, j, lid);
++  }
++
++  j += GET_KEY8 (S, 252, lid) + d0; rc4_swap (S, 252, j, lid);
++  j += GET_KEY8 (S, 253, lid) + d1; rc4_swap (S, 253, j, lid);
++  j += GET_KEY8 (S, 254, lid) + d2; rc4_swap (S, 254, j, lid);
++  j += GET_KEY8 (S, 255, lid) + d3; rc4_swap (S, 255, j, lid);
++}
++
+ DECLSPEC void rc4_init_72 (LOCAL_AS u32 *S, PRIVATE_AS const u32 *key, const RC4_LID_TYPE lid)
+ {
+   u32 v = 0x03020100;
+diff --git a/OpenCL/m33500_a0-optimized.cl b/OpenCL/m33500_a0-optimized.cl
+index dc8684b..6a89d00 100644
+--- a/OpenCL/m33500_a0-optimized.cl
++++ b/OpenCL/m33500_a0-optimized.cl
+@@ -89,7 +89,7 @@ KERNEL_FQ KERNEL_FA void m33500_m04 (KERN_ATTR_RULES_ESALT (rc4_t))
+ 
+     apply_rules_vect_optimized (pw_buf0, pw_buf1, pw_len, rules_buf, il_pos, w0, w1);
+ 
+-    rc4_init_40 (S, w0, lid);
++    rc4_init_32 (S, w0, lid);
+ 
+     u32 out[4];
+ 
+@@ -196,7 +196,7 @@ KERNEL_FQ KERNEL_FA void m33500_s04 (KERN_ATTR_RULES_ESALT (rc4_t))
+      * pdf
+      */
+ 
+-    rc4_init_40 (S, w0, lid);
++    rc4_init_32 (S, w0, lid);
+ 
+     u32 out[4];
+ 
+diff --git a/OpenCL/m33500_a1-optimized.cl b/OpenCL/m33500_a1-optimized.cl
+index a4e1ace..8887adf 100644
+--- a/OpenCL/m33500_a1-optimized.cl
++++ b/OpenCL/m33500_a1-optimized.cl
+@@ -183,7 +183,7 @@ KERNEL_FQ KERNEL_FA void m33500_m04 (KERN_ATTR_ESALT (rc4_t))
+     w0[2] = 0;
+     w0[3] = 0;
+ 
+-    rc4_init_40 (S, w0, lid);
++    rc4_init_32 (S, w0, lid);
+ 
+     u32 out[4];
+ 
+@@ -382,7 +382,7 @@ KERNEL_FQ KERNEL_FA void m33500_s04 (KERN_ATTR_ESALT (rc4_t))
+     w0[2] = 0;
+     w0[3] = 0;
+ 
+-    rc4_init_40 (S, w0, lid);
++    rc4_init_32 (S, w0, lid);
+ 
+     u32 out[4];
+ 
+diff --git a/OpenCL/m33500_a3-optimized.cl b/OpenCL/m33500_a3-optimized.cl
+index db49a04..567bdb8 100644
+--- a/OpenCL/m33500_a3-optimized.cl
++++ b/OpenCL/m33500_a3-optimized.cl
+@@ -69,7 +69,7 @@ DECLSPEC void m33500m (LOCAL_AS u32 *S, PRIVATE_AS u32 *w0, PRIVATE_AS u32 *w1,
+ 
+     w0[0] = w0lr;
+ 
+-    rc4_init_40 (S, w0, lid);
++    rc4_init_32 (S, w0, lid);
+ 
+     u32 out[4];
+ 
+@@ -146,7 +146,7 @@ DECLSPEC void m33500s (LOCAL_AS u32 *S, PRIVATE_AS u32 *w0, PRIVATE_AS u32 *w1,
+ 
+     w0[0] = w0lr;
+ 
+-    rc4_init_40 (S, w0, lid);
++    rc4_init_32 (S, w0, lid);
+ 
+     u32 out[4];
+ 
+diff --git a/src/modules/module_33500.c b/src/modules/module_33500.c
+index 3f63975..1505216 100644
+--- a/src/modules/module_33500.c
++++ b/src/modules/module_33500.c
+@@ -19,7 +19,7 @@ static const u32   DGST_POS2      = 2;
+ static const u32   DGST_POS3      = 3;
+ static const u32   DGST_SIZE      = DGST_SIZE_4_4; // originally DGST_SIZE_4_2
+ static const u32   HASH_CATEGORY  = HASH_CATEGORY_RAW_CIPHER_KPA;
+-static const char *HASH_NAME      = "RC4 40-bit DropN";
++static const char *HASH_NAME      = "RC4 32-bit DropN";
+ static const u64   KERN_TYPE      = 33500;
+ static const u32   OPTI_TYPE      = OPTI_TYPE_ZERO_BYTE
+                                   | OPTI_TYPE_NOT_ITERATED
+@@ -28,8 +28,8 @@ static const u64   OPTS_TYPE      = OPTS_TYPE_STOCK_MODULE
+                                   | OPTS_TYPE_SUGGEST_KG // collisions by using pt_len != pass_len
+                                   | OPTS_TYPE_PT_GENERATE_LE;
+ static const u32   SALT_TYPE      = SALT_TYPE_EMBEDDED;
+-static const char *ST_PASS        = "hashc";
+-static const char *ST_HASH        = "$rc4$40$0$e9a41693b759cf88929ca31203694f$0$48656c6c6f";
++static const char *ST_PASS        = "hash";
++static const char *ST_HASH        = "$rc4$32$0$0fab41dd9297f1864de9ad762c5dd0e5$0$48656c6c6f";
+ 
+ #include "hooks_common.c"
+ 
+@@ -46,7 +46,7 @@ typedef struct rc4
+ } rc4_t;
+ 
+ static const char *SIGNATURE_RC4 = "$rc4$";
+-#define RC4_KEY_BITS 40
++#define RC4_KEY_BITS 32
+ #define PW_LEN (RC4_KEY_BITS / 8) // 5
+ 
+ static bool module_unstable_warning (MAYBE_UNUSED const hashconfig_t *hashconfig, MAYBE_UNUSED const user_options_t *user_options, MAYBE_UNUSED const user_options_extra_t *user_options_extra, MAYBE_UNUSED const hc_device_param_t *device_param)
+@@ -133,7 +133,7 @@ static int module_hash_decode (MAYBE_UNUSED const hashconfig_t *hashconfig, MAYB
+ 
+   token.sep[2]     = '$';
+   token.len_min[2] = 1;
+-  token.len_max[2] = 3;
++  token.len_max[2] = 4;
+   token.attr[2]    = TOKEN_ATTR_VERIFY_LENGTH
+                    | TOKEN_ATTR_VERIFY_DIGIT;
+ 
+diff --git a/src/modules/module_33501.c b/src/modules/module_33501.c
+index 5613016..d1031e2 100644
+--- a/src/modules/module_33501.c
++++ b/src/modules/module_33501.c
+@@ -133,7 +133,7 @@ static int module_hash_decode (MAYBE_UNUSED const hashconfig_t *hashconfig, MAYB
+ 
+   token.sep[2]     = '$';
+   token.len_min[2] = 1;
+-  token.len_max[2] = 3;
++  token.len_max[2] = 4;
+   token.attr[2]    = TOKEN_ATTR_VERIFY_LENGTH
+                    | TOKEN_ATTR_VERIFY_DIGIT;
+ 
+diff --git a/src/modules/module_33502.c b/src/modules/module_33502.c
+index 55f8978..3be2f67 100644
+--- a/src/modules/module_33502.c
++++ b/src/modules/module_33502.c
+@@ -133,7 +133,7 @@ static int module_hash_decode (MAYBE_UNUSED const hashconfig_t *hashconfig, MAYB
+ 
+   token.sep[2]     = '$';
+   token.len_min[2] = 1;
+-  token.len_max[2] = 3;
++  token.len_max[2] = 4;
+   token.attr[2]    = TOKEN_ATTR_VERIFY_LENGTH
+                    | TOKEN_ATTR_VERIFY_DIGIT;
+ 

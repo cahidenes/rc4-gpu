@@ -1,0 +1,75 @@
+kernel.cu
+kernel_ITU.cu
+kernel_T1.cu
+kernel_T2.cu
+kernel_T3.cu
+rc4.h
+small_ITU
+small_T1
+--- kernel.cu	2026-12-10 08:07:59.760276194 +0300
++++ kernel_T1.cu	2026-12-10 08:08:43.806655448 +0300
+@@ -31,7 +31,7 @@
+ 	{
+ 		//�ҵ��Ļ��˳�
+ 		if(*found) asm volatile("exit;");
+-		if(val==0) continue;
++		
+ 
+ 		//vKey��share_memory��һ��ָ��
+ 		unsigned char*vKey=genKey((shared_mem+memory_per_thread*tid),val,&keyLen);
+@@ -63,6 +63,8 @@
+ 	unsigned char *key_dev ;
+ 	bool* found_dev;
+ 	cudaError_t cudaStatus;
++	int threadNum;
++	int share_memory;
+ 
+ 
+ 	// Choose which GPU to run on, change this on a multi-GPU system.
+@@ -108,7 +110,8 @@
+ 	}
+ 
+ 	// Launch a kernel on the GPU with one thread for each element.
+-	int threadNum=floor((double)(prop.sharedMemPerBlock/MEMEORY_PER_THREAD)),share_memory=prop.sharedMemPerBlock;
++	threadNum=floor((double)(prop.sharedMemPerBlock/MEMEORY_PER_THREAD));
++	share_memory=prop.sharedMemPerBlock;
+ 	if(threadNum>MAX_THREAD_NUM){
+ 		threadNum=MAX_THREAD_NUM;
+ 		share_memory=threadNum*MEMEORY_PER_THREAD;
+@@ -155,21 +158,10 @@
+ {
+ //	printf("%c",0x7d);
+ 	unsigned char* s_box = (unsigned char*)malloc(sizeof(unsigned char)*256);
+-	//��Կ
+-	unsigned char encryptKey[]="ITU!";
+-	//����
+-	unsigned char buffer[] = "Life is a chain of moments of enjoyment, not only about survivalO(��_��)O~";
+-	int buffer_len=strlen((char*)buffer);
+-	prepare_key(encryptKey,strlen((char*)encryptKey),s_box);
+-	rc4(buffer,buffer_len,s_box);	
+-
+-	unsigned char knownPlainText[]="0123456789";
+-	int known_p_len=strlen((char*)knownPlainText);
++	int known_p_len = 10;
+ 	unsigned char* knownKeyStream=(unsigned char*)malloc(sizeof(unsigned char)*known_p_len);
+-	for (int i=0;i<known_p_len;i++)
+-	{
+-		knownKeyStream[i]=knownPlainText[i]^buffer[i];
+-	}
++	unsigned char t1[10] = {0xde,0xad,0xbe,0xef,0x01,0x23,0x45,0x67,0x89,0xab};
++	for (int i=0;i<known_p_len;i++) knownKeyStream[i]=t1[i];
+ 
+ 	unsigned char * key=(unsigned char*)malloc( sizeof(unsigned char) * (MAX_KEY_LENGTH+1));
+ 
+@@ -215,10 +207,7 @@
+ 	printf("The time we used was:%fs\n",useTime);
+ 	if (found)
+ 	{
+-		printf("The right key has been found.The right key is:%s\n",key);
+-		prepare_key(key,strlen((char*)key),s_box);
+-		rc4(buffer,buffer_len,s_box);
+-		printf ("\nThe clear text is:\n%s\n",buffer);
++		printf("The right key has been found: %02x %02x %02x %02x\n",key[0],key[1],key[2],key[3]);
+ 	}
+ 
+ 	cudaEventDestroy(start);

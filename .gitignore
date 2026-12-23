@@ -1,0 +1,13 @@
+# build outputs
+/main
+*.ncu-rep
+paper/*.aux
+paper/*.log
+paper/*.out
+# LNCS template distribution files
+paper/LaTeX2e+Proceedings+Template+ZIP.zip
+paper/llncsdoc.pdf
+paper/samplepaper.*
+paper/history.txt
+paper/readme.txt
+paper/DescriptionTexts.txt

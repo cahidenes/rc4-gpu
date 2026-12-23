@@ -1,0 +1,110 @@
+#include <cuda_runtime.h>
+#include <cuda_runtime_api.h>
+#include <stdio.h>
+
+#define KEYLEN 4
+#define DROP 0
+#define RNGLEN 10
+#define ERR {\
+    cudaError_t err = cudaGetLastError(); \
+    if (err != cudaSuccess) { \
+        printf("CUDA error: %s\n", cudaGetErrorString(err)); \
+        exit(1); \
+    } \
+}
+
+typedef unsigned int uint;
+typedef unsigned char uchar;
+
+__device__ void swap(uchar *arr, uchar i, uchar j) {
+    uchar tmp = arr[i];
+    arr[i] = arr[j];
+    arr[j] = tmp;
+}
+
+__global__ void keySearch() {
+
+    uchar key[] = { (uchar)blockIdx.x, (uchar)threadIdx.x, 0, 0};
+    uchar state[256];
+    const uchar rng[] = {0xde, 0xad, 0xbe, 0xef, 0x01, 0x23, 0x45, 0x67, 0x89, 0xab};
+
+    while (1) {
+        key[3] = 0;
+        while (1) {
+
+            uchar i = 0, j = 0, k = 0;
+            
+            // state init
+            while (1) {
+                state[i] = i;
+                if (i == 255) break;
+                i++;
+            }
+
+            // key schedule
+            i = 0;
+            while (1) {
+                j += state[i] + key[i % KEYLEN];
+                swap(state, i, j);
+                if (i == 255) break;
+                i++;
+            }
+
+            // drop
+            i = 0;
+            j = 0;
+            k = 0;
+            for (int _ = 0; _ < DROP; _++) {
+                i++;
+                j += state[(uchar)i];
+                swap(state, i, j);
+            }
+
+            // prng
+            for (k = 0; k < RNGLEN; k++) {
+                i++;
+                j += state[(uchar)i];
+                swap(state, i, j);
+                uint output = state[(uchar)((state[(uchar)i] + state[(uchar)j]))];
+                if (output != rng[k]) break;
+            }
+
+            // check
+            if (k == RNGLEN) {
+                /*found*/;
+            }
+            if (key[3] == 255) break;
+            key[3]++;
+        }
+        if (key[2] == 255) break;
+        key[2]++;
+    }
+}
+
+int main() {
+    cudaEvent_t start, stop;
+    cudaEventCreate(&start);
+    cudaEventCreate(&stop);
+
+    cudaEventRecord(start);
+
+    keySearch<<<256, 256>>>();
+    ERR
+    cudaDeviceSynchronize();
+    ERR
+    printf("\n");
+    cudaEventRecord(stop);
+    cudaEventSynchronize(stop);
+
+    float seconds = 0;
+    cudaEventElapsedTime(&seconds, start, stop);
+    seconds /= 1000;
+    printf("Time: %.4f seconds\n", seconds);
+    float search_space = pow(2, KEYLEN*8.0);
+    float search_space_per_second = search_space / seconds;
+    float searched_bits = log2(search_space_per_second);
+    printf("%.2f bits / second\n", searched_bits);
+
+    cudaEventDestroy(start);
+    cudaEventDestroy(stop); 
+}

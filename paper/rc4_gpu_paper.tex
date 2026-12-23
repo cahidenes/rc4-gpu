@@ -1,0 +1,389 @@
+% Paper written using the Springer LNCS template (llncs.cls v2.25)
+\documentclass[runningheads]{llncs}
+%
+\usepackage[T1]{fontenc}
+\usepackage{mathptmx}
+\usepackage{amsmath}
+\usepackage{amssymb}
+\usepackage{graphicx}
+\usepackage{url}
+\usepackage{array}
+\usepackage{tikz}
+\setlength{\emergencystretch}{1.5em}
+%
+\begin{document}
+%
+\title{Hand-Optimizing a CUDA RC4 Key-Search Kernel via Two-Step ILP}
+%
+\titlerunning{Hand-Optimizing a CUDA RC4 Key-Search Kernel}
+%
+\author{}
+%
+\authorrunning{}
+%
+\institute{}
+%
+\maketitle
+%
+\begin{abstract}
+RC4 still matters for legacy forensics, WPA-TKIP research, and as a worst-case irregular-table-lookup benchmark, yet its GPU implementation literature is thin, old, and largely unreproducible. This paper documents a hand-optimized CUDA RC4 key-search kernel for exhaustive search over a fixed-length key space and quantifies six optimizations: narrow state and counters, shared-memory state, a conflict-reduced vertical shared layout, increased thread and grid parallelism, vectorized initialization, and a two-step speculative ILP transformation for the key-schedule and drop loops. The key length is a compile-time parameter, so the kernel generalizes to other key lengths and any key-space size. Under a controlled dropless workload, the kernel reaches about 2.91~Gkeys/s, or 747~G normalized S-box steps/s, on an RTX 5070~Ti; this is about 25\% higher normalized S-box-step throughput than a workload-matched hashcat kernel. Nsight Compute profiling shows that the kernel saturates shared-memory bandwidth (96.7\% of peak) and runs at about 96\% of the throughput ceiling implied by its shared-memory access pattern. We explain why the two-step ILP transformation is not simple loop unrolling. We report ten failed optimization attempts and map each optimization against prior work. A comparison table reports the kernel alongside prior GPU implementations and 20-thread CPU baselines.
+\keywords{RC4 \and CUDA \and GPU \and key search \and shared-memory bank conflicts \and instruction-level parallelism \and performance measurement}
+\end{abstract}
+%
+\section{Introduction}
+Analyzing RC4 brute-force key search remains relevant for legacy forensics, WPA-TKIP-era traffic analysis, and cryptanalytic campaigns that still need to evaluate candidate keys~\cite{alfardan2013,vanhoef2015,kammerstetter2016}, even though RC4 is prohibited in modern TLS~\cite{rfc7465}. It is also a demanding worst-case workload for GPU memory hierarchies because the key schedule (KSA) and pseudorandom generation algorithm (PRGA) execute long chains of data-dependent swaps over a 256-entry permutation. The PRGA then emits one output symbol per step through a similar dependent chain. Because every PRGA step reads and writes $S$ at indices derived from the previous state, a single RC4 stream offers almost no intra-stream parallelism. GPUs therefore accelerate RC4 mainly by running many independent candidate keys or many independent streams concurrently.
+
+The practical use case studied here is exhaustive key search for a fixed-length key with a known short keystream. This workload is dominated by the KSA, and it is a clean vehicle for measuring implementation quality: the search space is finite, the verification path is short, and every candidate can be compared against an independent reference. The same structure underlies WEP/WPA-TKIP-era forensic tools~\cite{kammerstetter2016} and the key-search kernels used at scale in tools such as hashcat~\cite{hashcat}.
+
+Published GPU-RC4 work is sparse. GB-RC4~\cite{xue2016} is the clearest peer-reviewed key-search design, using constant and shared memory and explicitly addressing bank conflicts, but it reports only a relative speedup and has no reproducible artifact. DROWN~\cite{aviram2016} reports a composite key-test rate on a GTX~980-class GPU rather than a pure RC4 rate. Seo et al.~\cite{seo2021} compare shared, local, and constant placement for bulk encryption but do not provide a reproducible kernel. The de facto production implementation is hashcat's OpenCL/HIP mode 33500~\cite{hashcat}, which is well tuned but not documented in a peer-reviewed paper. To our knowledge, no prior paper reports a measured, normalized, modern-GPU comparison of shared-memory RC4 kernels, a detailed two-step intra-thread ILP transformation for the KSA, or an explicit account of failed optimization directions.
+
+This paper makes four contributions:
+\begin{enumerate}
+\item a step-by-step CUDA optimization study with dropless measured gains for six concrete optimizations;
+\item a precise explanation of a two-step ILP transformation that overlaps two dependent KSA/drop steps inside one thread, including its explicit alias handling, and a clear distinction between this transformation and loop unrolling;
+\item a reproducible benchmark on an NVIDIA RTX 5070~Ti comparing our kernel with prior GPU implementations and presenting one comparison table that includes 20-thread CPU baselines; and
+\item a consolidated failed-optimization section and an optimization-usage matrix covering prior work and our implementation.
+\end{enumerate}
+The kernel and the CPU baselines are publicly available~\cite{ours}.
+
+\section{Background and Workload Contract}
+\subsection{RC4 Pseudocode and Cost Model}
+RC4 maintains a permutation $S$ of $N=256$ entries and two counters. The key schedule initializes $S$ to the identity permutation and mixes a key $K$ of arbitrary length $|K|$; the PRGA then produces output symbols through dependent swaps. A drop-$D$ variant discards the first $D$ PRGA output symbols to avoid known biases. The following pseudocode gives the KSA and PRGA.
+
+\begin{quote}
+\small
+\begin{verbatim}
+KSA(K):
+  for i = 0 .. N-1:  S[i] <- i
+  j <- 0
+  for i = 0 .. N-1:
+    j <- (j + S[i] + K[i mod |K|]) mod N
+    swap(S[i], S[j])
+  return S
+
+PRGA(S, L):
+  i <- j <- 0
+  for r = 1 .. L:
+    i <- (i + 1) mod N
+    j <- (j + S[i]) mod N
+    swap(S[i], S[j])
+    z[r] <- S[(S[i] + S[j]) mod N]
+\end{verbatim}
+\end{quote}
+
+For key search with early-exit verification, the per-key work is approximately $N+D+V$ S-box steps, where $V$ is the expected number of PRGA steps consumed before a mismatch. Our verification compares the produced stream symbol by symbol and stops at the first mismatch, so only about one PRGA step per key is executed on average. To compare implementations with different verification behavior we report both keys/s and normalized S-box steps/s,
+\begin{equation}
+\mathrm{steps/s} = \mathrm{keys/s}\times(256 + D + \text{verified PRGA steps per key}),
+\end{equation}
+where hashcat always emits a fixed block of 16 keystream symbols per key and is therefore counted with 16 PRGA steps. This normalization is essential: comparing raw keys/s mixes workloads. All measurements in this paper are dropless ($D=0$).
+
+\subsection{Benchmark Contract}
+Our primary workload enumerates every candidate key in the exhaustive search space, compares the produced keystream against a target with early exit on the first mismatch, and uses no drop. Three non-matching targets T1, T2, and T3 were swept, so every run enumerates the full search space. All measurements use a 4-byte key and a 10-symbol target keystream; the kernel itself is not restricted to this key length. Correctness of every measured kernel was checked against an independent scalar RC4 reference on known control keys before timing.
+
+\section{Related Work and Optimization Mapping}
+\paragraph{State placement and bank conflicts.}
+Early CUDA RC4 work by Li et al.~\cite{li2009} presented a GPU implementation for MD5-RC4 encryption on a GeForce 9800~GTX without absolute throughput. GB-RC4~\cite{xue2016} placed state in shared memory, used constant memory for keys, and explicitly solved shared-memory bank conflicts; it reports a relative speedup but neither public code nor absolute keys/s. DROWN~\cite{aviram2016} kept candidate keys and permutation tables in constant memory and generated candidates on the GPU for a composite key test. Seo et al.~\cite{seo2021} documented the two placement regimes (shared memory for one shared key, local memory for per-key search) and reported bulk PRGA throughput without code. Production hashcat~\cite{hashcat} uses a bank-pinned shared layout with a 32-thread block width and a multi-step unrolled KSA/PRGA. Our work differs by using an explicit layout in which the thread index is the fastest dimension and by measuring the layout change in isolation. Keeping the permutation in shared memory also exposes the central trade-off studied here: shared memory becomes the bottleneck and occupancy falls to 22.9\% (Sect.~\ref{sec:profile}), but the latency and bandwidth advantage over local-memory traffic outweighs that occupancy loss.
+
+\paragraph{ILP and unrolling.}
+Hardware RC4 designs replicate S-box ports and unroll steps to emit multiple symbols per clock~\cite{sengupta2013,khalid2017}; this is not available to a GPU thread. On GPUs, hashcat unrolls the KSA and PRGA and software-pipelines reads ahead, but its unrolled steps remain serialized by the S-box dependency. Its comments note that aggressive unrolling costs registers and changes vendor performance. The only modern practitioner measurement we found is a 2025 Metal write-up reporting low-throughput brute force and a substantial gain after workgroup reshaping~\cite{reverseputas2025}. No peer-reviewed GPU-RC4 paper measures a two-step intra-thread transformation that breaks the dependency chain inside one KSA iteration without adding independent states per thread. Our two-step transformation (Sect.~\ref{sec:ilp}) fills this gap.
+
+\paragraph{Byte-slicing and structural limits.}
+Byte-slicing suits ciphers with regular round functions~\cite{biham1997,kasper2009,tezcan2021}, but RC4 accesses its 256-entry permutation through data-dependent indices, and once the permutation is in shared memory that resource is already the bottleneck; a byte-sliced state would only add pressure to it. We therefore keep one key per thread. Multicore implementations such as PARC4~\cite{handa2014} target CPU execution. Many studies also report rates without runnable code or under incompatible workloads (keys/s versus bulk throughput, composite hashes versus pure RC4), including hardware designs~\cite{kwok2008,mencer2009,sengupta2013}. Table~\ref{tab:optmatrix} maps the six optimizations of this paper onto prior work and our implementation.
+
+\begin{table}[t]
+\caption{Optimization usage matrix. Columns: O1 = narrow (\texttt{unsigned char}) state/counters; O2 = shared-memory state; O3 = bank-conflict-reducing shared layout (vertical in our kernel); O4 = enlarged thread/grid parallelism; O5 = vectorized (\texttt{uint4}) initialization; O6 = two-step intra-thread ILP with alias handling. \checkmark{} = documented or directly implemented; $\sim$ = partial or equivalent mechanism; -- = absent; ? = not ascertainable from the public source. Multi-step unrolling that leaves the S-box dependency chain serialized is not counted as O6. Only \texttt{main.cu}~\cite{ours} is our implementation; failed variants are discussed separately in Sect.~\ref{sec:failed}.}
+\label{tab:optmatrix}
+\footnotesize
+\setlength{\tabcolsep}{2.5pt}
+\begin{tabular}{lcccccc}
+\hline
+Implementation / work & O1 & O2 & O3 & O4 & O5 & O6\\
+\hline
+GB-RC4~\cite{xue2016} (CUDA) & ? & \checkmark & \checkmark & ? & ? & --\\
+DROWN~\cite{aviram2016} (CUDA, composite) & ? & -- & -- & $\sim$ & ? & --\\
+Seo et al.~\cite{seo2021} (CUDA) & ? & \checkmark & ? & ? & -- & --\\
+hashcat 33500~\cite{hashcat} (OpenCL/HIP) & \checkmark & \checkmark & \checkmark & $\sim$ & $\sim$ & --\\
+\texttt{gpu-rc4-40-office}~\cite{gpurc4office} (OpenCL) & \checkmark & -- & -- & $\sim$ & -- & --\\
+\texttt{rc4\_crack\_cuda}~\cite{morningforever} (CUDA) & \checkmark & -- & -- & $\sim$ & -- & --\\
+\texttt{main.cu} (ours) & \checkmark & \checkmark & \checkmark & \checkmark & \checkmark & \checkmark\\
+\hline
+\end{tabular}
+\end{table}
+
+\section{Optimized CUDA Kernel}
+The baseline maps one thread to a prefix of the search space and loops over the remaining key symbols. Each thread owns a private permutation slice. The kernel performs state initialization, key schedule, drop loop, and early-exit verification. This mapping keeps the S-box out of global memory and makes the 32 threads in a block execute the same sequence of loop-control operations, with divergence only in the short verification loop (measured branch efficiency 98.8\%, Sect.~\ref{sec:profile}). The key length is a compile-time parameter so that the same structure generalizes to other key lengths.
+
+\subsection{Optimizations 1--2: Narrowing the State and Moving It to Shared Memory}
+\label{sec:shared}
+The initial kernel stored the state as \texttt{uint state[256]} in thread-private local memory and kept key symbols as 32-bit integers. Optimization~1 changes the S-box, counters, and key symbols to \texttt{unsigned char}. The working set shrinks substantially, local-memory traffic falls correspondingly, and the narrow element type matches the native width used by the table. As shown in Table~\ref{tab:progress}, the measured dropless throughput after this optimization is 87.1~Mkeys/s.
+
+Optimization~2 moves the state from local memory into shared memory and uses the available shared-memory budget to hold these per-thread slices. Local memory on NVIDIA GPUs is backed by L1/L2 and serviced with divergent per-element accesses, whereas shared memory provides explicit low-latency storage and a controllable bank layout. The moved state consumes a large per-thread slice of the block's shared-memory budget, so shared memory becomes the bottleneck and occupancy drops to 22.9\% (11 of 48 warps per SM, measured in Sect.~\ref{sec:profile}). Despite that occupancy drop, the memory-speed gain outweighs the loss: the measured dropless throughput rises to 233.7~Mkeys/s (Table~\ref{tab:progress}). This saturation is also why byte-slicing does not work here: a byte-sliced layout would increase pressure on shared memory that is already the bottleneck.
+
+\subsection{Optimization 3: Conflict-Reduced Vertical Shared Layout}
+\label{sec:layout}
+NVIDIA GPUs organize shared memory as 32 banks of 32-bit words~\cite{nvidia}. With a thread-major layout, thread $t$ owns entries at \texttt{sd + 256*t + i}. When all 32 lanes access the same S-box index $i$, they hit the same bank at different word addresses, producing a 32-way bank conflict. Padding each slice skews the banks and helps; the vertical layout declares \texttt{uchar sd[256][THREADS]} and indexes \texttt{sd[i][t]}, so the thread index is the fastest dimension. Entry $S[i]$ of lane $t$ then lies in bank $(8i+\lfloor t/4\rfloor) \bmod 32$. For a common index $i$, as in the \texttt{S[i]} loads of the KSA, the 32 lanes read eight consecutive words in eight distinct banks, with no conflict. For data-dependent indices such as $S[j]$, lanes still conflict when their indices happen to map to the same bank, but these conflicts are random and of low degree rather than systematic 32-way conflicts; Sect.~\ref{sec:profile} measures them at about two wavefronts per shared access on average, matching a random-index model. The layout therefore removes the systematic conflicts but not the random ones, which is why we call it conflict-reduced rather than conflict-free. Figure~\ref{fig:banks} illustrates both cases. Addressing is a single row offset plus the thread id. Combining the padding and vertical-layout sub-steps into Optimization~3 raises the measured dropless throughput to 2086.9~Mkeys/s (Table~\ref{tab:progress}), the largest single layout improvement in the study.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[x=1.15cm,y=0.5cm,font=\scriptsize]
+\fill[blue!15] (0,-2) rectangle (8,-3);
+\fill[red!25] (0,0) rectangle (1,-1);
+\fill[red!25] (0,-4) rectangle (1,-5);
+\foreach \w in {0,...,7} {
+  \pgfmathtruncatemacro{\lo}{4*\w}\pgfmathtruncatemacro{\hi}{4*\w+3}
+  \node[align=center] at (\w+0.5,0.9) {lanes\\\lo--\hi};
+}
+\foreach \r in {0,...,4} {
+  \node[anchor=east] at (-0.05,-\r-0.5) {row $\r$};
+  \foreach \w in {0,...,7} {
+    \pgfmathtruncatemacro{\b}{mod(8*\r+\w,32)}
+    \draw (\w,-\r) rectangle ++(1,-1);
+    \node at (\w+0.5,-\r-0.5) {bank \b};
+  }
+}
+\end{tikzpicture}
+\caption{Bank mapping of the vertical layout~\texttt{uchar sd[256][32]} (rows 0--4 shown). Row $r$ holds entry $S[r]$ of all 32 lanes in eight 32-bit words, four lanes per word, so word $w$ of row $r$ lies in bank $(8r+w)\bmod 32$. A common-index access (blue, row 2) touches eight distinct banks and completes in one wavefront. Data-dependent indices can collide: if lane~0 needs row~0 and lane~1 needs row~4 (red), both words lie in bank~0 and the access takes two wavefronts. A warp of independent random rows needs 2.93 wavefronts on average (Sect.~\ref{sec:profile}).}
+\label{fig:banks}
+\end{figure}
+
+\subsection{Optimization 4: More Threads and a Full Grid}
+The initial kernel used a small fixed thread grid, with each thread looping over the remaining key symbols. Optimization~4 exposes all thread prefixes as independent threads in a full grid, leaving each thread to enumerate only the last key symbol serially. The larger thread population keeps the 70 SMs supplied with ready warps and makes the terminal wave a negligible fraction of a sweep, while the total key count is unchanged. The measured dropless throughput after Optimization~4 is 2274.0~Mkeys/s (Table~\ref{tab:progress}).
+
+\subsection{Optimization 5: Vectorized Initialization and Unrolling}
+Initialization writes the identity permutation into the shared slice. Instead of each thread writing entries one at a time, the optimized kernel assigns each thread whole rows and writes them with two \texttt{uint4} stores of a replicated row index; each \texttt{uint4} holds four 32-bit words. This reduces initialization instructions and improves memory-level efficiency. In the same optimization stage we add \texttt{\#pragma unroll} to the initialization, key-schedule, drop, and PRGA/verification loops. Unrolling mainly removes loop-control overhead from the fully determined 256-step sequences and exposes more instruction scheduling; it does not break the dependency chain between consecutive steps. The measured dropless throughput after Optimization~5 is 2563.7~Mkeys/s (Table~\ref{tab:progress}).
+
+\subsection{Optimization 6: Two-Step ILP in One Thread}
+\label{sec:ilp}
+The KSA and drop loops execute chains of strictly dependent swaps. Even with a perfect bank layout, each step must wait for the previous step's $j$, loads, and stores. Our key optimization executes two consecutive steps in one loop iteration while preserving the serial semantics. The trick is to compute the second step speculatively from the first step's pre-swap values and repair the rare case where the first swap targets $i+1$, using ordered stores to handle overlapping destinations. This is not simply loop unrolling: unrolling only removes loop control and leaves the dependent chain intact, whereas the rewritten body shortens the critical dependency chain by overlapping the two steps' independent loads and arithmetic.
+
+For a pair of KSA steps at indices $i$ and $i+1$, let $t_1=S[i]$ and $t_2=S[i+1]$ be loaded first. Writing $K(i)$ for the key symbol at position $i$, the first step gives $j_1=j+t_1+K(i)$. If $j_1=i+1$, the first swap changes the value at $i+1$ from $t_2$ to $t_1$; the second step therefore uses $t_1$ in place of $t_2$ when evaluating $j=j_1+t_2+K(i+1)$. The code then loads the two destination entries $S[j_1]$ and $S[j]$ before issuing any store, and emits the four stores in a fixed order. The explicit alias predicate in the implementation is only $j_1=i+1$, marked unlikely and applied both to the $j$ calculation and to the value written to $S[j_1]$. Other collisions are handled by store ordering. All index arithmetic is on 8-bit values, so the reductions modulo 256 are implicit. The resulting inner body is:
+\begin{quote}\footnotesize
+\begin{verbatim}
+t1 = S[i]; t2 = S[i+1];          // both source loads first
+j1 = j + t1 + K(i);
+if (j1 == i+1) t2 = t1;           // rare alias repair
+j  = j1 + t2 + K(i+1);
+i1new = S[j]; inew = S[j1];       // both destination loads
+j1new = (j1 != i+1) ? t1 : inew;
+S[j1] = j1new; S[i] = inew;       // ordered stores
+S[i+1] = i1new; S[j] = t2;        // handle the remaining overlaps
+\end{verbatim}
+\end{quote}
+The drop loop uses the same transformation with the key terms removed and with $i$ advancing by two. The PRGA loop is left one symbol per iteration because each output symbol is compared immediately and early exit is the common case. The code explicitly predicates the first-step alias $j_1=i+1$ and uses ordered stores for the remaining overlap cases; the transformation is correctness-checked against the scalar reference.
+
+\paragraph{Why this helps.}
+A single RC4 step has a long dependency chain: add, masked index, shared load, add, masked index, shared load, store, store. With two steps fused, the two source loads $S[i]$ and $S[i+1]$ are independent and can issue together; the second step's index is computed from the already loaded $t_2$ (or $t_1$ in the alias case) instead of from a value re-read after the first swap's stores; and both destination loads $S[j_1]$ and $S[j]$ are issued before any store, allowing their shared-memory latencies to overlap. The loop body also halves its branch and increment count. The alias predicate $j_1=i+1$ is almost never true; it is marked \texttt{[[unlikely]]} (and its converse \texttt{[[likely]]}) so that the compiler lays out the common path as straight-line code or predicates the rare update, rather than emitting a divergent branch. Register pressure rises only by a few narrow temporaries because all values remain in the same element type; the final kernel uses 32 registers per thread with no spills.
+
+The measured effect is an increase from 2563.7 to 2907.1~Mkeys/s under the dropless workload, i.e., $+13.4\%$ (Table~\ref{tab:progress}). Because the KSA and drop account for more than $99\%$ of per-key work, a $13.4\%$ improvement in those loops is a substantial end-to-end gain; Sect.~\ref{sec:profile} relates it to shared-memory utilization. It also widens our lead over the heavily tuned hashcat kernel. Without it, the Optimization~5 kernel already reaches $2563.7\times257\approx658.9$~G normalized S-box steps/s, 10.3\% above hashcat's 597.4~G (Table~\ref{tab:comparison}), because of the layout and grid changes; the ILP step multiplies this by 1.134, giving the 25.1\% total. In the version we examined (8.1.0), hashcat unrolls four steps sequentially and software-pipelines reads, but does not resolve two dependent KSA steps into one jointly scheduled body. Extending the same idea to four steps was counterproductive (Sect.~\ref{sec:failed}), confirming that two is the useful granularity.
+
+\begin{table}[t]
+\caption{Optimization progression under the dropless workload. Values are mean $\pm$ standard deviation of the throughput in Mkeys/s over $n=10$ runs per stage on target T1, interleaved with the other implementations (Sect.~\ref{sec:method}); sub-steps are grouped into the six numbered optimizations. The last column is the factor relative to the immediately preceding row.}
+\label{tab:progress}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{llcc}
+\hline
+Stage & Change & Mkeys/s & Step-up\\
+\hline
+1 & \texttt{unsigned char} state, counters, and keys & 87.1 $\pm$ 0.1 & --\\
+2 & shared-memory state; use full shared-memory budget & 233.7 $\pm$ 0.2 & $2.68\times$\\
+3 & conflict-reduced shared layout: padding, then vertical layout & 2086.9 $\pm$ 2.7 & $8.93\times$\\
+4 & increased thread count (full grid), removing tail effect & 2274.0 $\pm$ 5.3 & $1.09\times$\\
+5 & \texttt{uint4} vectorized initialization and loop unrolling & 2563.7 $\pm$ 3.4 & $1.13\times$\\
+6 & two-step ILP in KSA and drop, with alias handling & 2907.1 $\pm$ 4.4 & $1.13\times$\\
+\hline
+\end{tabular}
+\end{table}
+
+\section{Failed Optimization Attempts}
+\label{sec:failed}
+The optimization process produced a number of dead ends that are worth documenting. Table~\ref{tab:failed} summarizes the ten attempts. Three are worth highlighting. First, storing the permutation in individual scalar variables (and indexing them through generated switches) produced an oversized register-resident source; the compilation never completed. Even if it compiled, a state represented by individual scalar variables approaches the per-thread register limit before temporaries, so spills are unavoidable. Second, forcing registers with full unrolling of the state arrays caused the same code explosion without producing a fast kernel; the compiler cannot dynamically index registers, so it either spills or emits a switch-like sequence. Third, the multi-step and two-thread variants failed for different structural reasons: four steps multiply alias cases and register pressure, while two threads cooperating on one step require a block barrier at every swap, making synchronization more expensive than the short dependent chain. Packed wide-word layouts lost because extraction/insertion and read-modify-write overhead outweighed their fewer memory instructions.
+
+\begin{table}[t]
+\caption{Failed or abandoned optimization attempts observed during development. They are not part of the presented kernel and are not benchmarked in the comparison.}
+\label{tab:failed}
+\footnotesize
+\setlength{\tabcolsep}{3pt}
+\begin{tabular}{p{4.5cm}p{7.1cm}}
+\hline
+Attempt & Outcome / reason\\
+\hline
+Store the key in scalar variables instead of an array & No measurable gain; the compiler already promotes the small key and key indexing, so explicit scalars only complicate code.\\
+Multi-thread initialization of the S-box & Barrier and coordination overhead exceed the small initialization cost; abandoned.\\
+State in scalar variables instead of an array & Generated source became too large; the compilation never completed.\\
+Force compiler to place state in registers with \texttt{\#pragma unroll} & Dynamic indexing cannot be held in registers; code explosion and spills, no speedup.\\
+Pack several state entries per thread into one wider bank word (\texttt{smem[64][t][4]}) & Packed layout needs extraction/insertion and complicated four-step alias logic; slower.\\
+Read and write packed entries together & Word-granularity access adds shifts/masks and read-modify-write; worse than individual entry accesses.\\
+Read a packed word, write back one entry at a time & Asymmetric access path adds overhead and does not remove the dependent chain; no gain.\\
+Unroll key schedule to avoid modulo key length & Compile-time key length is already specialized and unrolled; explicit modulo removal is negligible.\\
+Parallelize four steps in one thread & More alias cases and register pressure; lower throughput than two steps.\\
+Do one step using two threads & Requires a block barrier per KSA step; prototype restricted to a small test range, not a viable search kernel.\\
+\hline
+\end{tabular}
+\end{table}
+
+\section{Evaluation}
+\subsection{Test Environment and Methodology}
+\label{sec:method}
+All GPU measurements were taken on an NVIDIA GeForce RTX 5070~Ti (Blackwell, 70 SMs) with driver 580.196.07 and CUDA 13.0. During measured runs the SM clock was 2.85--2.88~GHz. CUDA code was compiled with \texttt{nvcc -O3 -arch=native}; CPU code with \texttt{clang -O3 -march=native -lm -lpthread}. The CPU was an Intel Core Ultra 7 265K (20 threads). GPU board power was sampled at about 5~Hz with \texttt{nvidia-smi} while each implementation ran back to back for at least 20~s, and the 67--214 steady-state samples per implementation were averaged (standard error of the mean 0.7--3.3~W); this is board-level power, not per-rail energy. CPU package power was measured with the RAPL energy counter (\texttt{perf stat -e power/energy-pkg/}) over three full runs (214~W, $\pm0.6\%$); it covers the CPU package only, not the whole system. Every throughput value in Tables~\ref{tab:progress} and~\ref{tab:comparison} is the mean of $n=10$ full $2^{32}$-key runs. The GPU implementations were run in ten interleaved rounds, one run of each per round, so that thermal and clock drift affects all of them equally; the CPU rows were run afterwards with the GPU idle. Run-to-run coefficients of variation are 0.1--0.6\% on the GPU and 0.8--1.2\% on the CPU. Our kernels are timed with CUDA events around the kernel; the other implementations with their own timers (hashcat's reported speed, host timers in the other launchers). Hashcat 8.1.0 was built from source and its mode 33500 kernel was patched to search the same key space as our kernel, yielding a workload-matched comparison. The two third-party GitHub tools were adapted to the workload. From \texttt{gpu-rc4-40-office} we kept its OpenCL RC4 kernel (per-thread local state with a 260-byte stride, 32-thread workgroups), removed its MD5 and Excel verification, and ran it through the project's own PyOpenCL launcher; \texttt{rc4\_crack\_cuda} was changed to the 4-byte key and the 10-symbol target, with its kernel otherwise unchanged. OpenSSL RC4 supplies the bulk CPU baseline~\cite{openssl}. The stage kernels, the hashcat patch, the two ports, and the benchmark driver are in the \texttt{bench/} directory of our repository~\cite{ours}; recent Blackwell memory-hierarchy measurements~\cite{jarmusch2025} provide context for the shared-memory results.
+
+Table~\ref{tab:comparison} is the consolidated speed comparison. GPU rows are measured directly under the dropless workload. CPU rows use 20 threads. OpenSSL measures bulk keystream generation rather than key search, so its row is marked as a calculated conversion: OpenSSL's 20-thread bulk keystream rate corresponds to 29.4~G output symbols/s (mean of $n=10$ runs of \texttt{openssl speed} with 20 processes and 16~KB buffers); dividing by $256+1.004\approx257$ steps per searched key yields the equivalent key-search rate of 114.4~Mkeys/s given in the table.
+
+\begin{table}[t]
+\caption{Speed comparison on the RTX 5070~Ti and a 20-thread Intel Core Ultra 7 265K under the dropless workload. GPU rows are measured directly, except the calculated shared-memory ceiling of \texttt{main.cu}; CPU rows use 20 threads. ``Best'' and ``Mean'' are Mkeys/s over $n=10$ runs per implementation: Best is the fastest run, Mean is mean $\pm$ standard deviation. Gsteps/s uses $256+D+$ verified PRGA steps per key; hashcat counts its fixed 16-symbol output block, early-exit kernels count about one verified PRGA step, and OpenSSL is converted by calculation as described in the text. Power is the averaged GPU board-level measurement, or CPU package power for the AVX2 row; energy is computed from power and the mean rate.}
+\label{tab:comparison}
+\centering
+\scriptsize
+\setlength{\tabcolsep}{2.5pt}
+\renewcommand{\arraystretch}{1.1}
+\begin{tabular}{@{}>{\raggedright\arraybackslash}p{2.75cm}>{\raggedright\arraybackslash}p{3.1cm}crrrc@{}}
+\hline
+Implementation & Method & Device & Best & Mean & Gsteps/s & W / nJ/key\\
+\hline
+\texttt{main.cu} (ours) & CUDA, shared state, vertical layout, two-step ILP & GPU & \textbf{2914.8} & \textbf{2907.1}\,$\pm$\,4.4 & \textbf{747.1} & 195 / \textbf{67}\\
+\quad shared-memory ceiling (calculated) & 70 SMs $\times$ 2.88~GHz $\times$ 1 wavefront/cycle $\div$ 66.3 wavefronts/key & GPU & 3039.6$^\dagger$ & -- & 781.2$^\dagger$ & n/a\\
+hashcat 33500 (workload-matched) & OpenCL, 4-step unrolled KSA & GPU & 2208.9 & 2196.3\,$\pm$\,6.8 & 597.4 & 185 / 84\\
+\texttt{gpu-rc4-40-office}~\cite{gpurc4office} (RC4 kernel, ported) & OpenCL, local state per thread, 32-thread workgroup & GPU & 2186.1 & 2180.5\,$\pm$\,4.0 & 560.4 & 186 / 85\\
+\texttt{rc4\_crack\_cuda}~\cite{morningforever} (ported) & CUDA, local state per thread & GPU & 87.0 & 86.2\,$\pm$\,0.6 & 22.1 & 199 / 2306\\
+\texttt{multithread.c}~\cite{ours} (AVX2) & C, AVX2 key search & CPU, 20 & 179.7 & 177.2\,$\pm$\,1.5 & 45.5 & 214 / 1209\\
+OpenSSL RC4~\cite{openssl} & legacy provider, bulk keystream (calculated) & CPU, 20 & 115.8* & 114.4*\,$\pm$\,1.4 & 29.4* & n/a\\
+\hline
+\multicolumn{7}{@{}p{\linewidth}@{}}{* Calculated conversion, not a direct key-search kernel measurement.}\\
+\multicolumn{7}{@{}p{\linewidth}@{}}{$^\dagger$ Upper bound for \texttt{main.cu} computed from profiled counters at the highest observed SM clock (Sect.~\ref{sec:profile}); not a measurement.}\\
+\end{tabular}
+\end{table}
+
+\subsection{Profiler Analysis}
+\label{sec:profile}
+We profiled the final kernel with Nsight Compute 2025.3 using the full section set, for one launch covering the whole $2^{32}$ key space. Nsight Compute locks the SM clock at its base value (2.29~GHz on this board), so the profiled duration is not comparable with the timed runs; we therefore report utilization ratios and per-key counts, which do not depend on the clock. The device-side progress \texttt{printf} was left enabled; it accounts for 256 local-memory stores out of $3.8\times10^{11}$ executed instructions and is negligible. Table~\ref{tab:profile} summarizes the counters.
+
+\begin{table}[t]
+\caption{Nsight Compute counters for the final \texttt{main.cu} kernel. Per-step values are warp-level counts divided by the number of warps and by 257 S-box steps per key.}
+\label{tab:profile}
+\centering
+\footnotesize
+\setlength{\tabcolsep}{4pt}
+\begin{tabular}{@{}lr@{}}
+\hline
+Metric & Value\\
+\hline
+Shared-memory wavefront throughput (L1 data pipe) & 96.7\% of peak\\
+LSU pipe utilization & 95.2\%\\
+ALU / FMA pipe utilization & 17.3\% / 3.2\%\\
+DRAM / L2 throughput & $\approx 0$\% / $\approx 0$\%\\
+Issued IPC per SM (maximum 4) & 1.30\\
+Theoretical / achieved occupancy & 22.9\% / 22.9\%\\
+Occupancy limiter & shared memory (9.2~KB/block)\\
+Registers per thread / local-memory spills & 32 / 0\\
+Branch efficiency / active threads per warp & 98.8\% / 31.98\\
+Warp instructions per S-box step & 11.1\\
+Shared-memory instructions per S-box step & 4.06\\
+Wavefronts per shared load / store & 1.94 / 2.12\\
+Bank-conflict share of shared wavefronts & 48.5\%\\
+Cycles between issues per warp & 8.46\\
+\quad of which short scoreboard / wait / MIO throttle & 4.17 / 2.27 / 0.74\\
+\hline
+\end{tabular}
+\end{table}
+
+\paragraph{The kernel is bound by shared-memory throughput.}
+The L1 data pipe processes shared-memory wavefronts at 96.7\% of its peak of one wavefront per SM per cycle, and the LSU pipe is 95.2\% busy. The arithmetic pipes are lightly used, and DRAM and L2 are essentially idle because the state never leaves the SM. Occupancy is exactly the shared-memory limit described in Sect.~\ref{sec:shared}: each block holds an 8.2~KB state plus a 1~KB driver reservation, so 11 single-warp blocks fit in the 102.4~KB shared-memory carve-out. Registers are not a constraint, and divergence is negligible. The dominant stall reason, short scoreboard (49\% of the cycles between issues), is the wait for shared-memory results.
+
+\paragraph{Residual bank conflicts come from data-dependent indices.}
+The instruction counts confirm the swap cost model: each warp issues 4.06 shared-memory instructions per S-box step, against the four (two loads and two stores) that one swap requires; the excess comes from initialization and verification. Bank conflicts, however, nearly double the wavefront count: 48.5\% of all shared wavefronts are conflict replays. In the vertical layout, row $r$ of lane $t$ lies in bank $(8r+\lfloor t/4\rfloor)\bmod 32$, so an access at the common index $i$ takes one wavefront, whereas an access at independent random rows takes 2.93 wavefronts on average (Monte Carlo estimate over $2\times10^5$ warps). A fused KSA step pair issues two common-index and two data-dependent loads, so the model predicts $(2\cdot 1+2\cdot 2.93)/4=1.97$ wavefronts per load, close to the measured 1.94. Stores are slightly higher (2.12), partly because each 16-byte initialization store necessarily spans several wavefronts. The remaining conflicts are therefore a property of RC4's random $j$ indices, not of a layout defect. A layout that gives every lane its own bank removes them only by packing four entries per word, and that layout was slower because of extraction and read-modify-write overhead (Table~\ref{tab:failed}).
+
+\paragraph{Shared-memory throughput ceiling.}
+The profile gives 66.3 shared wavefronts per searched key (2122 per warp of 32 keys). With one wavefront per SM per cycle, 70 SMs, and the highest observed SM clock of 2.88~GHz, the kernel cannot exceed $70\times2.88\times10^{9}/66.3\approx 3040$~Mkeys/s, or 781~G normalized S-box steps/s, without changing its shared-memory access pattern. This ceiling is listed in Table~\ref{tab:comparison}. The measured best of 2914.8~Mkeys/s is 95.9\% of it, and the mean of 2907.1~Mkeys/s is 95.6\%; at the lowest observed clock of 2.85~GHz these fractions rise to 96.6--96.9\%, in line with the 96.7\% shared-pipe utilization that Nsight Compute reports at its locked clock. Little headroom remains for this design.
+
+\paragraph{Where the two-step ILP gain comes from.}
+Optimization~6 does not change the number of shared-memory accesses: a fused step pair still performs two loads and two stores per swap at the same indices, so the wavefront count per key, and hence the ceiling, is unchanged. Its 13.4\% gain must therefore come from a higher utilization of the shared-memory pipe. Since throughput is proportional to that utilization, the Optimization~5 kernel ran at about $96.7/1.134\approx 85\%$ of the peak; this value is inferred from the measured speedup, not profiled. The cause is latency hiding. Because the shared-memory state fixes occupancy at 2.75 warps per scheduler, and only 0.37 of them are eligible in an average cycle, the scheduler cannot hide shared-memory latency by switching warps. In the one-step body, the next load cannot be hoisted above the preceding stores because the indices may alias, so each warp mostly has a single shared load in flight. The fused body issues the two source loads together and the two destination loads together, so each warp keeps two independent requests in flight and the low warp count is compensated inside the thread. That raises pipe utilization to the observed saturation level.
+
+\subsection{Results and Discussion}
+\begin{sloppypar}
+Table~\ref{tab:comparison} shows that \texttt{main.cu} reaches 2914.8~Mkeys/s best and $2907.1\pm4.4$~Mkeys/s mean, corresponding to 747.1~G normalized S-box steps/s. The workload-matched hashcat kernel reaches 2208.9~Mkeys/s best and 597.4~Gsteps/s, so \texttt{main.cu} has a 25.1\% advantage in normalized S-box steps/s. The raw-key advantage is larger (about 32\%) because hashcat always emits a fixed block of 16 keystream symbols per key; normalization removes that workload difference. This is the comparison that matters: the two kernels execute the same key-search space and differ mainly in memory layout and instruction scheduling. The calculated shared-memory ceiling places \texttt{main.cu} at 95.9\% (best) of the throughput attainable with its access pattern (Sect.~\ref{sec:profile}), so the remaining headroom for this design is about 4\%. The run-to-run standard deviations (at most 0.3\% of the mean for the GPU rows) are two orders of magnitude smaller than the gaps between implementations.
+\end{sloppypar}
+
+Energy is also favorable: \texttt{main.cu} consumes about 67~nJ/key, lower than the workload-matched hashcat kernel (84~nJ/key), the pure OpenCL port (85~nJ/key), and the slow local-memory \texttt{rc4\_crack\_cuda} port (about 2.31~$\mu$J/key). The local-memory port is about $34\times$ slower than \texttt{main.cu}, consistent with per-thread local-memory traffic dominating. Across targets T1/T2/T3, mean rates differ by less than 0.1\% for \texttt{main.cu} ($2907.1$, $2905.9$, and $2905.9$~Mkeys/s, $n=10$ each), confirming that the target does not bias the measurement.
+
+The ILP optimization is the most notable qualitative result. Its immediate gain of $+13.4\%$ under the dropless workload (Table~\ref{tab:progress}) is obtained without extra S-box copies, extra shared memory, or cross-thread synchronization. The two-step schedule passes the scalar-reference correctness check and costs only a handful of narrow temporaries plus a rarely true alias predicate. Trying to extend it to four steps was counterproductive, which isolates two steps as the practical ILP point before alias handling and register pressure dominate. The vertical layout and shared-memory move are larger aggregate wins, but they are well-known ideas in prior work; the two-step KSA/drop transformation with its alias repair is the main new engineering contribution of this study. Because the baseline for this step is already unrolled, the gain comes from exposing two dependent steps to the scheduler, not from unrolling.
+
+\paragraph{Limitations.}
+All results come from one GPU, one driver, and one CPU, so absolute rates will differ elsewhere; GPU power is board-level \texttt{nvidia-smi} sampling rather than rail-level energy, and CPU power is RAPL package power, so the two energy figures cover different parts of the system. S-box steps/s treats a KSA swap and a PRGA/drop swap as equal even though the KSA also mixes a key symbol; this slightly distorts normalized comparisons across workloads, so both keys/s and normalized steps/s are reported. Hashcat's patched kernel matches the studied key space but is not identical to its stock mode, and it runs through NVIDIA's OpenCL compiler rather than \texttt{nvcc}, so part of the gap may reflect the toolchain rather than the kernel design. Finally, our results concern short-keystream key search rather than bulk RC4 encryption, and longer drop phases are outside the measured dropless contract. Correctness was validated against an independent scalar reference on known control inputs.
+
+\section{Conclusion}
+We presented a hand-optimized CUDA RC4 key-search kernel and measured six optimizations in sequence, with the implementation kept general over key lengths and key-space sizes. The kernel reaches 2.91~Gkeys/s and 747~G normalized S-box steps/s on an RTX 5070~Ti, 25\% above a workload-matched hashcat kernel. Its distinguishing step, a two-step ILP transformation with explicit alias handling, adds $13.4\%$ on top of an already unrolled kernel by keeping two independent shared-memory requests in flight per warp. Profiling shows that the final kernel saturates shared-memory bandwidth and reaches about 96\% of the ceiling implied by its access pattern. The ten documented failed attempts and the optimization-usage matrix are intended to save future GPU RC4 work from repeating the same dead ends.
+
+\begin{thebibliography}{99}
+\bibitem{hashcat}
+hashcat: OpenCL/inc\_cipher\_rc4.cl and mode 33500 kernel source. GitHub repository (2025). \url{https://github.com/hashcat/hashcat/blob/master/OpenCL/inc_cipher_rc4.cl}
+
+\bibitem{xue2016}
+Xue, P., Li, T., Dong, H., Liu, C., Ma, W., Pei, S.: GB-RC4: Effective brute force attacks on RC4 algorithm using GPU. In: 7th International Green and Sustainable Computing Conference (IGSC), pp.~1--6. IEEE (2016). \doi{10.1109/IGCC.2016.7892594}
+
+\bibitem{aviram2016}
+Aviram, N., Schinzel, S., Somorovsky, J., Heninger, N., Dankel, M., Steube, J., Valenta, M., Adrian, D., Halderman, J.A., Lin, W., Springall, D., et al.: DROWN: Breaking TLS using SSLv2. In: 25th USENIX Security Symposium (2016)
+
+\bibitem{li2009}
+Li, W., Wu, X., Chen, Z., Li, X., Guo, W.: Efficient implementation for MD5-RC4 encryption using GPU with CUDA. In: International Conference on Anti-Counterfeiting, Security and Identification (ICASID) (2009). \doi{10.1109/ICASID.2009.5276924}
+
+\bibitem{seo2021}
+Seo, H., Kwon, H., Kim, H., Eum, S., Sim, M.: Efficient implementation of cryptography on GPU and GPU resistance of cryptography. In: Annual Conference of the Korea Information Processing Society (ACK), pp.~263--266 (2021). \doi{10.3745/PKIPS.y2021m11a.263}
+
+\bibitem{kwok2008}
+Kwok, H.W., Lam, T.: Effective uses of FPGAs for brute-force attack on RC4 ciphers. IEEE Transactions on Very Large Scale Integration (VLSI) Systems \textbf{16}(8) (2008). \doi{10.1109/TVLSI.2008.2000670}
+
+\bibitem{mencer2009}
+Mencer, O., et al.: Cube: A 512-FPGA cluster. In: 5th Southern Conference on Programmable Logic (SPL), pp.~51--57. IEEE (2009). \doi{10.1109/SPL.2009.4914907}
+
+\bibitem{sengupta2013}
+Sen Gupta, S., Maitra, S., Paul, G., Sarkar, S.: High-performance hardware implementation for RC4 stream cipher. IEEE Transactions on Computers \textbf{62}(4) (2013). \doi{10.1109/TC.2012.19}
+
+\bibitem{khalid2017}
+Khalid, A., Paul, G., Chattopadhyay, A.: RC4-AccSuite: A hardware acceleration suite for RC4-like stream ciphers. IEEE Transactions on Very Large Scale Integration (VLSI) Systems \textbf{25}(3) (2017). \doi{10.1109/TVLSI.2016.2606554}
+
+\bibitem{handa2014}
+Handa, A., Kapoor, N.: PARC4: A parallel implementation of RC4 stream cipher. In: International Conference on Reliability, Infocom Technologies and Optimization (ICROIT) (2014). \doi{10.1109/ICROIT.2014.6798339}
+
+\bibitem{tezcan2021}
+Tezcan, C.: Optimization of advanced encryption standard on graphics processing units. IEEE Access \textbf{9} (2021). \doi{10.1109/ACCESS.2021.3077551}
+
+\bibitem{alfardan2013}
+AlFardan, N.J., Bernstein, D.J., Paterson, K.G., Poettering, B., Schulte, G.: On the security of RC4 in TLS. In: 22nd USENIX Security Symposium (2013)
+
+\bibitem{vanhoef2015}
+Vanhoef, M., Piessens, F.: RC4 NOMORE: Numerous occurring RC4 weaknesses exploited. In: 24th USENIX Security Symposium (2015)
+
+\bibitem{kammerstetter2016}
+Kammerstetter, M., et al.: Breaking WPA-TKIP. IACR Cryptology ePrint Archive (2016). \url{https://eprint.iacr.org/2016/745}
+
+\bibitem{rfc7465}
+Popov, A.: Prohibiting RC4 cipher suites. RFC 7465 (2015). \url{https://www.rfc-editor.org/rfc/rfc7465}
+
+\bibitem{reverseputas2025}
+reverse.put.as: RC4 brute-force notes (2025). \url{https://reverse.put.as/2025/08/24/rc4bruteforce}
+
+\bibitem{biham1997}
+Biham, E.: A fast new DES implementation in software. In: Fast Software Encryption (FSE) (1997). \doi{10.1007/BFb0052348}
+
+\bibitem{kasper2009}
+K\"asper, E., Schwabe, P.: Faster and timing-attack resistant AES-GCM. In: Cryptographic Hardware and Embedded Systems (CHES) (2009). \url{https://eprint.iacr.org/2009/129}
+
+\bibitem{jarmusch2025}
+Jarmusch, A., et al.: Microbenchmarking the Blackwell GB203 memory hierarchy. arXiv:2507.10789 (2025)
+
+\bibitem{ours}
+Keles, C.E.: rc4-gpu: CUDA RC4 key-search kernel and CPU baselines. GitHub repository (2026). \url{https://github.com/cahidenes/rc4-gpu}
+
+\bibitem{gpurc4office}
+duanfeihongo: gpu-rc4-40-office. GitHub repository. \url{https://github.com/duanfeihongo/gpu-rc4-40-office}
+
+\bibitem{morningforever}
+morningForever: rc4\_crack\_cuda. GitHub repository. \url{https://github.com/morningForever/rc4_crack_cuda}
+
+\bibitem{openssl}
+OpenSSL Project: OpenSSL 3.0.13, legacy provider, RC4 assembly implementation \texttt{crypto/rc4/asm/rc4-x86\_64.pl} (2024). \url{https://www.openssl.org}
+
+\bibitem{nvidia}
+NVIDIA: CUDA C++ Programming Guide, release 13.0, sections on compute capabilities and shared memory. NVIDIA Corporation (2025). \url{https://docs.nvidia.com/cuda/cuda-c-programming-guide/}
+\end{thebibliography}
+\end{document}
